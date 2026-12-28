@@ -127,6 +127,8 @@ def create_static_mix(static_mix_id):
             static_mix.save(force_update=True)
         else:
             raise Exception('Error writing to file')
+    except StaticMix.DoesNotExist:
+        return  # Cancelled during inference
     except FileNotFoundError as error:
         print(error)
         print('Please make sure you have FFmpeg and FFprobe installed.')
@@ -200,6 +202,8 @@ def create_dynamic_mix(dynamic_mix_id):
                                     file_suffix, ext, all_parts)
         else:
             raise Exception('Error writing to file')
+    except DynamicMix.DoesNotExist:
+        return  # Cancelled during inference
     except FileNotFoundError as error:
         print(traceback.format_exc())
         print('Please make sure you have FFmpeg and FFprobe installed.')

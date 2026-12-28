@@ -1,7 +1,7 @@
 import subprocess
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from .inference import run_separation
 
@@ -20,7 +20,21 @@ class RunnerTests(TestCase):
     @patch('api.inference.stop_process')
     @patch('api.inference.subprocess.Popen')
     def test_interruption(self, spawn, stop):
-        spawn.return_value.wait.side_effect = subprocess.TimeoutExpired('inference', 5)
-        with self.assertRaises(subprocess.TimeoutExpired):
+        spawn.return_value.wait.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
             run_separation(self.mix, 'in', 'out')
+        stop.assert_called_once_with(spawn.return_value)
+
+    @patch('api.inference.stop_process')
+    @patch('api.inference.subprocess.Popen')
+    def test_missed_revoke(self, spawn, stop):
+        class Mix(SimpleNamespace):
+            objects = Mock()
+            DoesNotExist = LookupError
+
+        mix = Mix(**vars(self.mix), pk='job')
+        Mix.objects.filter.return_value.exists.side_effect = [True, False]
+        spawn.return_value.wait.side_effect = subprocess.TimeoutExpired('inference', 2)
+        with self.assertRaisesRegex(LookupError, 'cancelled'):
+            run_separation(mix, 'in', 'out')
         stop.assert_called_once_with(spawn.return_value)
