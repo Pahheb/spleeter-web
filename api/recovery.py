@@ -302,7 +302,9 @@ def parse_mix_dir(dir_id):
         mix_type = 'dynamic'
         parts = [stem for stem in STEM_ORDER if stem in stem_files]
 
-    if primary['separator'] == stems.DEFORMER:
+    if any(p['separator'] == stems.DEFORMER for p in parses):
+        if primary['separator'] != stems.DEFORMER:
+            return None
         args = primary['separator_args']
         if not args or any(not p['parsed'] or p['separator'] != stems.DEFORMER
                            or p['separator_args'] != args or p['bitrate'] != primary['bitrate']
