@@ -1,5 +1,6 @@
 """A fresh interpreter per separation. No ML imports in the Celery parent."""
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -49,11 +50,29 @@ def run_separation(mix, source, destination, parts=None):
 def separate(job):
     from django.conf import settings
     from .tasks import get_separator
-    model = get_separator(job['separator'], job['args'], job['bitrate'], settings.CPU_SEPARATION)
-    if job['parts'] is None:
-        model.separate_into_parts(job['source'], job['destination'])
-    else:
-        model.create_static_mix(job['parts'], job['source'], job['destination'])
+    from .devices import requested, resolve
+    choice = requested(job['separator'], settings.CPU_SEPARATION)
+    device = resolve(choice)
+    if device == 'cpu':
+        os.environ['CUDA_VISIBLE_DEVICES'] = '-1'
+        os.environ['HIP_VISIBLE_DEVICES'] = '-1'
+    logging.warning('Separating model=%s requested=%s backend=%s precision=FP32', job['separator'], choice, device)
+    model = get_separator(job['separator'], job['args'], job['bitrate'], device == 'cpu')
+    try:
+        if job['parts'] is None:
+            model.separate_into_parts(job['source'], job['destination'])
+        else:
+            model.create_static_mix(job['parts'], job['source'], job['destination'])
+    except RuntimeError as exc:
+        if 'out of memory' in str(exc).lower():
+            raise RuntimeError(f'{device} ran out of memory. Use batch size 1, CPU accumulation '
+                               'or explicitly select CPU inference.') from exc
+        raise
+    finally:
+        if device != 'cpu':
+            import torch
+            logging.warning('Peak allocated=%d reserved=%d bytes', torch.cuda.max_memory_allocated(),
+                            torch.cuda.max_memory_reserved())
 
 
 if __name__ == '__main__':

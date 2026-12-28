@@ -1,0 +1,20 @@
+# Overlay the CPU stack. Only the separation worker can see the GPU.
+services:
+  celery-slow:
+    image: spleeter-local/rocm:${LOCAL_TAG:-rocm}
+    volumes:
+      - rocm-cache:/root/.cache
+      - rocm-config:/root/.config/miopen
+    devices:
+      - /dev/kfd:/dev/kfd
+      - ${ROCM_RENDER_DEVICE:?Set ROCM_RENDER_DEVICE}:${ROCM_RENDER_DEVICE}
+    group_add:
+      - "${RENDER_GID:?Set RENDER_GID}"
+      - "${VIDEO_GID:?Set VIDEO_GID}"
+    environment:
+      SEPARATION_DEVICE: ${SEPARATION_DEVICE:-auto}
+      SPLEETER_DEVICE: ${SPLEETER_DEVICE:-cpu}
+      CELERY_SLOW_QUEUE_CONCURRENCY: ${CELERY_SLOW_QUEUE_CONCURRENCY:-1}
+volumes:
+  rocm-cache: {}
+  rocm-config: {}
