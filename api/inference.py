@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -30,6 +31,14 @@ def run_separation(mix, source, destination, parts=None):
     job = dict(separator=mix.separator, args=mix.separator_args, bitrate=mix.bitrate,
                source=str(source), destination=str(destination), parts=parts)
     with tempfile.TemporaryDirectory() as tmp:
+        # Wrappers which use pathlib cannot consume signed storage URLs.
+        # Stage a private local input without sending credentials to the child.
+        if job['source'].startswith(('https://', 'http://')):
+            field = mix.source_track.source_file.file
+            path = Path(tmp, 'source' + Path(field.name).suffix)
+            with field.open('rb') as raw, path.open('wb') as copy:
+                shutil.copyfileobj(raw, copy)
+            job['source'] = str(path)
         request = Path(tmp, 'request.json')
         request.write_text(json.dumps(job))
         process = subprocess.Popen([sys.executable, '-m', 'api.inference', str(request)],
