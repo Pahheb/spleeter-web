@@ -125,6 +125,8 @@ def create_mix(model, mix_id):
                         **fields, status=TaskStatus.DONE, date_finished=timezone.now()):
                     raise RuntimeError('Mix was cancelled')
             published.clear()
+    except model.DoesNotExist:
+        return  # Cancelled during inference
     except SoftTimeLimitExceeded:
         rows.update(status=TaskStatus.ERROR, date_finished=timezone.now(), error='Separation interrupted')
     except Exception as error:

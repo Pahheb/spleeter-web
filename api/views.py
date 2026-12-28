@@ -187,7 +187,7 @@ class SourceTrackRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView
             # Empty URL
             celery_id = instance.source_file.youtube_fetch_task.celery_id
             print('Revoking celery task:', celery_id)
-            app.control.revoke(celery_id, terminate=True, signal=KILL_SIGNAL)
+            app.control.revoke(str(celery_id), terminate=True, signal=KILL_SIGNAL)
             return super().destroy(request, *args, **kwargs)
 
         pending_dynamic_mixes = DynamicMix.objects.filter(
@@ -203,12 +203,12 @@ class SourceTrackRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView
         for dynamic_mix in pending_dynamic_mixes:
             celery_id = dynamic_mix.celery_id
             print('Revoking celery task:', celery_id)
-            app.control.revoke(celery_id, terminate=True, signal=KILL_SIGNAL)
+            app.control.revoke(str(celery_id), terminate=True, signal=KILL_SIGNAL)
 
         for static_mix in pending_static_mixes:
             celery_id = static_mix.celery_id
             print('Revoking celery task:', celery_id)
-            app.control.revoke(celery_id, terminate=True, signal=KILL_SIGNAL)
+            app.control.revoke(str(celery_id), terminate=True, signal=KILL_SIGNAL)
 
         # Delete mixes
         static_mixes = StaticMix.objects.filter(source_track=instance_id)
@@ -350,7 +350,7 @@ class DynamicMixRetrieveDestroyView(generics.RetrieveDestroyAPIView):
         # Revoke the celery task
         print('Revoking celery task:', celery_id)
         if celery_id:
-            app.control.revoke(celery_id, terminate=True, signal=KILL_SIGNAL)
+            app.control.revoke(str(celery_id), terminate=True, signal=KILL_SIGNAL)
         return super().destroy(request, *args, **kwargs)
 
 
@@ -372,7 +372,7 @@ class StaticMixRetrieveDestroyView(generics.RetrieveDestroyAPIView):
         # Revoke the celery task
         print('Revoking celery task:', celery_id)
         if celery_id:
-            app.control.revoke(celery_id, terminate=True, signal=KILL_SIGNAL)
+            app.control.revoke(str(celery_id), terminate=True, signal=KILL_SIGNAL)
         return super().destroy(request, *args, **kwargs)
 
 class YTAudioDownloadTaskRetrieveView(generics.RetrieveAPIView):
