@@ -26,6 +26,7 @@ def main():
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--shifts', type=int, default=0)
     parser.add_argument('--reference', type=Path, help='Private .npy reference written on CPU, read on GPU')
+    parser.add_argument('--save-output', type=Path, help='Write private raw outputs from either backend')
     args = parser.parse_args()
     if args.shifts < 0:
         parser.error('Shifts cannot be negative')
@@ -106,6 +107,9 @@ def main():
                   finite=all(bool(torch.isfinite(v).all()) for v in values))
     if not report['finite']:
         raise RuntimeError('Non-finite samples in timed inference')
+    if args.save_output:
+        with args.save_output.open('xb') as handle:
+            np.save(handle, np.stack([v.numpy() for v in values]), allow_pickle=False)
     if args.reference:
         if gpu:
             ref = np.load(args.reference, mmap_mode='r', allow_pickle=False)
