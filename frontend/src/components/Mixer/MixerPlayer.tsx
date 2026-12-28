@@ -216,6 +216,9 @@ class MixerPlayer extends React.Component<Props, State> {
       this.setState({ playing: false });
       return;
     }
+    if (!this.players.size || this.requests.size) {
+      return;
+    }
     await Tone.start();
     if (this.disposed) {
       return;
@@ -309,7 +312,7 @@ class MixerPlayer extends React.Component<Props, State> {
       if (!this.disposed) {
         this.setState({
           error: this.native
-            ? 'Server export failed. Check the worker logs and storage.'
+            ? 'Server export failed. Check the API logs and storage.'
             : 'Export failed. Check cross-origin isolation and HTTPS or localhost.',
         });
       }

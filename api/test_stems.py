@@ -169,6 +169,25 @@ class MixTests(TestCase):
                                  vocals=True, drums=False, bass=False, other=False)
         self.submit('static', 400, separator='spleeter', separator_args={}, parts=['vocals'])
 
+    @override_settings(DEFAULT_FILE_STORAGE='django.core.files.storage.InMemoryStorage')
+    def test_nonlocal(self):
+        track = SourceTrack.objects.create(source_file=SourceFile.objects.create(
+            file=ContentFile(b'original', name='remote.wav')), artist='Remote', title='Song')
+        result = self.submit('dynamic', source_track=str(track.id), separator_args=dict(checkpoint='s', mode=6))
+
+        def render(mix, source, output, parts):
+            self.assertEqual(source.read_bytes(), b'original')
+            for name in stems.MODES[6]:
+                write_audio(output / (name + '.wav'))
+
+        with patch.object(tasks, 'run_separation', side_effect=render):
+            tasks.create_dynamic_mix(result['id'])
+        mix = DynamicMix.objects.get(pk=result['id'])
+        self.assertEqual(mix.status, TaskStatus.DONE, mix.error)
+        self.assertCountEqual(mix.stem_urls(), stems.MODES[6])
+        with mix.other_file.open() as handle:
+            self.assertEqual(handle.read(4), b'RIFF')
+
     def test_cancelled_and_failed(self):
         result = self.submit('dynamic')
         with patch.object(tasks, 'run_separation', side_effect=RuntimeError('test error')):
