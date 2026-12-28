@@ -1,0 +1,182 @@
+"""Optional adapter for Meta DeFormer, CC BY-NC 4.0. See docs/deformer.md."""
+import hashlib
+import logging
+import os
+import subprocess
+import tempfile
+import time
+from contextlib import nullcontext
+from pathlib import Path
+
+import requests
+
+from api.stems import NATIVE, groups
+from api.util import output_format_to_ext
+
+LOG = logging.getLogger(__name__)
+REVISION = '5e8783ca563f997dc697bc10c0241a1e42d63ee7'
+# Official checksums.sha256 and file lengths at REVISION.
+FILES = {
+    's': (184163829, 'b29e871046261030f0d8a589d7d5f6db57b5779897cd9c0c4ede0c9f18dd2718'),
+    'm': (610106807, '71e7349625f591af13ecfb2a6dee3411f80609be7066bb278826ef0952d6f7ae'),
+    'paper': (623316505, '817259d48fdd71925e966dde29cfc5a0f018b7733fe054d60080de37d0ad8b81'),
+    'paper_adv': (623319872, '5e7c18ff9bf9c1b5e515fb752f804f79cd1b717744fa0323ab06a58f7609ae98'),
+}
+
+
+def checkpoint(key, root=Path('pretrained_models/deformer')):
+    from filelock import FileLock
+    size, digest = FILES[key]
+    folder = root / REVISION
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f'deformer_{key}.pt'
+    with FileLock(str(target) + '.lock', timeout=1800):
+        if target.exists():
+            with target.open('rb') as handle:
+                if target.stat().st_size == size and hashlib.file_digest(handle, 'sha256').hexdigest() == digest:
+                    return target
+            raise ValueError(f'Corrupt {target.name}. Move the invalid cache file aside before retrying.')
+        if os.getenv('DEFORMER_OFFLINE') == '1':
+            raise FileNotFoundError(f'{target.name} is missing from the offline cache.')
+        url = f'https://huggingface.co/facebook/DeFormer/resolve/{REVISION}/{target.name}'
+        for attempt in range(3):
+            temp = None
+            try:
+                with requests.get(url, stream=True, timeout=(15, 120)) as response:
+                    response.raise_for_status()
+                    sha = hashlib.sha256()
+                    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as handle:
+                        temp = Path(handle.name)
+                        for data in response.iter_content(1024 * 1024):
+                            handle.write(data)
+                            sha.update(data)
+                            if handle.tell() > size:
+                                raise ValueError('Unexpected checkpoint length')
+                    if temp.stat().st_size != size or sha.hexdigest() != digest:
+                        raise ValueError(f'Integrity check failed for {target.name}')
+                    temp.replace(target)
+                    return target
+            except requests.RequestException as error:
+                if attempt == 2:
+                    raise RuntimeError(f'Cannot download {target.name} from Hugging Face '
+                                       f'({type(error).__name__}). Check network access.') from None
+                time.sleep(2 ** attempt)
+            finally:
+                if temp:
+                    temp.unlink(missing_ok=True)
+
+
+def decode(path):
+    from deformer import read_audio
+    import soundfile
+    try:
+        wav, rate = read_audio(path)
+        if wav.size(0) <= 2:
+            return wav, rate
+    except soundfile.LibsndfileError:
+        pass
+    with tempfile.TemporaryDirectory() as tmp:
+        decoded = Path(tmp, 'decoded.wav')
+        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(path), '-map', '0:a:0',
+                        '-ac', '2', '-c:a', 'pcm_f32le', str(decoded)], check=True)
+        return read_audio(decoded)
+
+
+def combine(sources, names):
+    # Avoid an additional full-song tensor for single-stem exports.
+    if len(names) == 1:
+        return sources[names[0]]
+    out = sources[names[0]].clone()
+    for name in names[1:]:
+        out.add_(sources[name])
+    return out
+
+
+class DeformerSeparator:
+    def __init__(self, args, device, bitrate):
+        self.args = args
+        self.device = device
+        self.bitrate = bitrate
+        self.batch = int(os.getenv('DEFORMER_BATCH_SIZE', '1'))
+        if self.batch < 1:
+            raise ValueError('DEFORMER_BATCH_SIZE must be positive')
+        self.low = os.getenv('DEFORMER_LOW_MEMORY', 'auto')
+        if self.low not in ('auto', '0', '1'):
+            raise ValueError('DEFORMER_LOW_MEMORY must be auto, 0 or 1')
+
+    def load(self):
+        from deformer import load_model, Separator
+        from deformer.low_memory import MAX_ELEMENTS
+        import torch
+        model = load_model(checkpoint(self.args['checkpoint']), device=self.device)
+        if (tuple(model.cfg.sources) != NATIVE or model.cfg.sample_rate != 44100
+                or model.cfg.segment_samples != 176400 or model.cfg.audio_channels != 2):
+            raise ValueError('Unexpected DeFormer model configuration')
+        # This pinned revision enters a nested BF16 context for both HIP and
+        # CUDA. Override only this job's instance, never global autocast state.
+        if not callable(getattr(model, '_body_autocast', None)):
+            raise RuntimeError('Unrecognized DeFormer precision API. Check the package revision.')
+        model._body_autocast = lambda x: nullcontext()
+        # Bound independent activation rows, never trim the four-second context.
+        default = 2 ** 22 if self.device == 'cuda' and torch.version.hip else MAX_ELEMENTS
+        self.slice_elements = int(os.getenv('DEFORMER_SLICE_ELEMENTS') or default)
+        if self.slice_elements < 1:
+            raise ValueError('DEFORMER_SLICE_ELEMENTS must be positive')
+        LOG.warning('DeFormer %s, FP32 batch=%d overlap=%s slice_elements=%s', self.args['checkpoint'],
+                    self.batch, self.args['overlap'], self.slice_elements if self.low != '0' else 'off')
+        return Separator(model, batch_size=self.batch, overlap=self.args['overlap'])
+
+    def infer(self, model, wave, rate):
+        import torch
+        from deformer.low_memory import low_memory
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+        slices = low_memory(model.model, self.slice_elements) if self.low != '0' else nullcontext()
+        math = self.device == 'cuda' and torch.version.hip
+        attention = sdpa_kernel(SDPBackend.MATH) if math else nullcontext()
+        with torch.inference_mode(), slices, attention:
+            output = model.separate(wave, rate)
+        if set(output) != set(NATIVE) or any(t.shape != (2, wave.size(-1)) for t in output.values()):
+            raise ValueError('Unexpected number of DeFormer channels or frames')
+        return output
+
+    def _render(self, source, destination, parts=None):
+        from deformer import write_audio
+        import torch
+        wave, rate = decode(source)
+        sources = self.infer(self.load(), wave, rate)
+        mapping = groups(self.args['mode'])
+        ext = output_format_to_ext(self.bitrate)
+        if parts is not None:
+            names = tuple(name for part in mapping if parts[part] for name in mapping[part])
+            mapping = {'mix': names}
+        # One gain for the whole export, only when a bounded codec would clip.
+        peak = 0.0
+        for names in mapping.values():
+            out = combine(sources, names)
+            if not torch.isfinite(out).all():
+                raise ValueError('Non-finite model output')
+            peak = max(peak, out.abs().max().item())
+            del out
+        scale = max(1.0, peak / 0.999999) if ext != 'wav' else 1.0
+        if scale > 1:
+            LOG.warning('Applying common gain %.8f to avoid clipping in %s', 1 / scale, ext)
+        for part, names in mapping.items():
+            path = Path(destination) if parts is not None else Path(destination, f'{part}.{ext}')
+            out = combine(sources, names)
+            if scale > 1:
+                out = out / scale
+            if ext == 'wav':
+                write_audio(path, out, rate)
+            elif ext == 'flac':
+                write_audio(path, out, rate, subtype='PCM_24')
+            else:
+                command = ['ffmpeg', '-nostdin', '-v', 'error', '-f', 'f32le', '-ar', str(rate),
+                           '-ac', '2', '-i', 'pipe:0', '-b:a', f'{self.bitrate}k', str(path)]
+                subprocess.run(command, input=out.T.contiguous().numpy().tobytes(), check=True)
+            del out
+
+    def create_static_mix(self, parts, input_path, output_path):
+        self._render(input_path, output_path, parts)
+
+    def separate_into_parts(self, input_path, output_path):
+        self._render(input_path, output_path)

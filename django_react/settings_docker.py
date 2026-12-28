@@ -11,6 +11,8 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SECRET_KEY = os.getenv('SECRET_KEY', 'default')
 YOUTUBE_API_KEY = os.getenv('YOUTUBE_API_KEY', '')
 
+DEFORMER_ENABLED = os.getenv('DEFORMER_ENABLED') == '1'
+DEFORMER_OVERLAP = float(os.getenv('DEFORMER_OVERLAP', '0.5'))
 CPU_SEPARATION = os.getenv('CPU_SEPARATION', '1') == '1'
 
 ALLOW_ALL_HOSTS = os.getenv('ALLOW_ALL_HOSTS', '0') == '1'

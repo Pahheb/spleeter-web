@@ -48,6 +48,10 @@ RUN pip3 install -r requirements-spleeter.txt --no-dependencies
 ENV HF_CLI_BIN_DIR=/usr/local/bin
 RUN curl -LsSf https://hf.co/cli/install.sh | bash
 
+ARG INSTALL_DEFORMER=0
+COPY requirements-deformer.txt .
+RUN if [ "$INSTALL_DEFORMER" = 1 ]; then python3.11 -m pip install --no-cache-dir -r requirements-deformer.txt; fi
+
 COPY . .
 
 COPY api-entrypoint.sh /usr/local/bin/

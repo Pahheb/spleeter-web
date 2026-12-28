@@ -1,0 +1,59 @@
+"""Opt-in local checks with the external inference package, no checkpoints."""
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from . import stems
+from .separators.deformer_separator import DeformerSeparator
+
+
+@skipUnless(os.getenv('DEFORMER_AUDIO_TESTS') == '1', 'requires optional DeFormer inference package')
+class AudioTests(TestCase):
+    def test_sliced_inference(self):
+        import torch
+        from deformer import Separator
+        from deformer.model import DeFormer, DeFormerConfig
+        from deformer.low_memory import low_memory
+        torch.manual_seed(0)
+        cfg = DeFormerConfig(segment_samples=44100, dims=[4, 16, 32], slot_width=32, n_demix_layers=1)
+        model = DeFormer(cfg).eval()
+        separator = Separator(model, batch_size=1, overlap=0.5)
+        for rate, signal in [(48000, torch.zeros(1, 12000)), (44100, torch.randn(2, 55000))]:
+            with torch.inference_mode():
+                expected = separator.separate(signal, rate)
+                with low_memory(model, max_elements=20000):
+                    actual = separator.separate(signal, rate)
+            for key in stems.NATIVE:
+                self.assertEqual(actual[key].shape, (2, signal.size(-1)))
+                torch.testing.assert_close(actual[key], expected[key], rtol=2e-5, atol=2e-6)
+
+    def test_codec_and_mix(self):
+        import soundfile
+        import torch
+        # Distinct signed values expose channel swaps and independent gain changes.
+        sources = {key: torch.tensor([[0.004], [-0.002]]).repeat(1, 4800) * (i + 1)
+                   for i, key in enumerate(stems.NATIVE)}
+        for mode, bitrate, ext in [(4, 0, 'wav'), (6, 1, 'flac'), (12, 256, 'mp3')]:
+            separator = DeformerSeparator(dict(checkpoint='s', mode=mode, overlap=0.5), 'cpu', bitrate)
+            with tempfile.TemporaryDirectory() as tmp, patch.object(separator, 'load'), \
+                    patch.object(separator, 'infer', return_value=sources):
+                target = Path(tmp)
+                source = target / 'source.wav'
+                soundfile.write(source, [0.0] * 4800, 48000)
+                separator.separate_into_parts(source, target)
+                groups = stems.groups(mode)
+                selected = {name: name in ('vocals', 'drums', 'guitar', 'sfx') for name in groups}
+                separator.create_static_mix(selected, source, target / ('mix.' + ext))
+                groups['mix'] = [key for name in groups if selected[name] for key in groups[name]]
+                for key, names in groups.items():
+                    path = target / (key + '.' + ext)
+                    raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', str(path), '-f', 'f32le', '-'])
+                    actual = torch.frombuffer(bytearray(raw), dtype=torch.float32).reshape(-1, 2).T
+                    self.assertEqual(actual.shape, (2, 4800))
+                    self.assertTrue(torch.isfinite(actual).all())
+                    if ext != 'mp3':
+                        torch.testing.assert_close(actual, sum(sources[name] for name in names),
+                                                   atol=2e-7, rtol=0)
