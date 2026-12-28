@@ -29,7 +29,7 @@ interface MixItem {
 /**
  * Formatter function for status column
  */
-const statusColFormatter: ColumnFormatter<MixItem> = (cell, row, rowIndex) => {
+const statusColFormatter: ColumnFormatter<MixItem> = (cell, row) => {
   let finishedDateTimeText = row.mix.date_finished
     ? `Done at ${toLocaleDateTimeString(row.mix.date_finished)}`
     : undefined;

@@ -109,14 +109,14 @@ class SeparatorFormGroup extends React.Component<Props, State> {
     }
   };
 
-  onRandomShiftFocusOut = (event: React.FocusEvent<HTMLInputElement>, callback: any): void => {
+  onRandomShiftFocusOut = (event: React.FocusEvent<HTMLInputElement>): void => {
     // If field is empty or outside of allowable range on focus out, fall back to defaults
     if (!event.target.value || parseInt(event.target.value) > MAX_RANDOM_SHIFT || parseInt(event.target.value) < 0) {
       event.target.value = '0';
       this.setState({
         randomShifts: 0,
       });
-      callback(0);
+      this.props.handleRandomShiftsChange(0);
     }
   };
 
@@ -247,6 +247,7 @@ class SeparatorFormGroup extends React.Component<Props, State> {
             <Col>
               <ToggleButtonGroup
                 type="radio"
+                className="flex-wrap"
                 name="family"
                 value={selectedModelFamily}
                 onChange={this.onModelFamilyChange}>
@@ -325,9 +326,7 @@ class SeparatorFormGroup extends React.Component<Props, State> {
                   defaultValue={randomShifts}
                   placeholder="1"
                   onChange={randomShiftOnChange}
-                  onBlur={(e: React.FocusEvent<HTMLInputElement, Element>) =>
-                    this.onRandomShiftFocusOut(e, randomShiftOnChange)
-                  }
+                  onBlur={(e: React.FocusEvent<HTMLInputElement, Element>) => this.onRandomShiftFocusOut(e)}
                 />
               </Col>
             </Form.Row>
@@ -341,14 +340,14 @@ class SeparatorFormGroup extends React.Component<Props, State> {
                 <Col>
                   <Form.Control as="select" defaultValue={bitrate} onChange={this.onBitrateChange}>
                     <optgroup label="Lossy">
-                      {LOSSY_OUTPUT_FORMATS.map((val, _) => (
+                      {LOSSY_OUTPUT_FORMATS.map(val => (
                         <option key={val[1]} value={val[0]}>
                           MP3 {val[1]}
                         </option>
                       ))}
                     </optgroup>
                     <optgroup label="Lossless">
-                      {LOSSLESS_OUTPUT_FORMATS.map((val, _) => (
+                      {LOSSLESS_OUTPUT_FORMATS.map(val => (
                         <option key={val[1]} value={val[0]}>
                           {val[1]}
                         </option>

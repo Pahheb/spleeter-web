@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { Button, Col, Row } from 'react-bootstrap';
+import { Col, Row } from 'react-bootstrap';
 import { Download } from 'react-bootstrap-icons';
 import ReactSlider from 'react-slider';
-import { PartId } from '../../models/PartId';
+import { labels, PartId } from '../../models/PartId';
 import { StemBadge } from '../Badges';
 import MuteButton from './MuteButton';
 import SoloButton from './SoloButton';
@@ -72,9 +72,14 @@ const VolumeUI = (props: Props): JSX.Element => {
           )}
         />
       </Col>
-      <Button className="ml-4" size="sm" variant="success" disabled={!props.url} href={props.url} target="_blank">
+      <a
+        className="ml-4 btn btn-success btn-sm"
+        aria-disabled={!props.url}
+        href={props.url}
+        download
+        aria-label={'Download ' + labels[props.id]}>
         <Download />
-      </Button>
+      </a>
     </Row>
   );
 };
