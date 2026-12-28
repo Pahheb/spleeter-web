@@ -43,8 +43,11 @@ class StemTests(TestCase):
             root = Path(tmp)
             with patch.dict(os.environ, DEFORMER_OFFLINE='0'):
                 path = adapter.checkpoint('s', root)
+            partial = path.with_name('.deformer_s.pt.interrupted.part')
+            partial.write_bytes(b'partial')
             with patch.dict(os.environ, DEFORMER_OFFLINE='1'):
                 self.assertEqual(adapter.checkpoint('s', root), path)
+                self.assertFalse(partial.exists())
                 with self.assertRaises(FileNotFoundError):
                     adapter.checkpoint('m', root)
                 path.write_bytes(b'broken')

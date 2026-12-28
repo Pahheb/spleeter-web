@@ -31,6 +31,10 @@ def checkpoint(key, root=Path('pretrained_models/deformer')):
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f'deformer_{key}.pt'
     with FileLock(str(target) + '.lock', timeout=1800):
+        # A terminated download may leave an unverified partial. The per-file
+        # lock ensures no active writer owns these private staging files.
+        for partial in folder.glob(f'.{target.name}.*.part'):
+            partial.unlink(missing_ok=True)
         if target.exists():
             with target.open('rb') as handle:
                 if target.stat().st_size == size and hashlib.file_digest(handle, 'sha256').hexdigest() == digest:
@@ -45,7 +49,8 @@ def checkpoint(key, root=Path('pretrained_models/deformer')):
                 with requests.get(url, stream=True, timeout=(15, 120)) as response:
                     response.raise_for_status()
                     sha = hashlib.sha256()
-                    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as handle:
+                    with tempfile.NamedTemporaryFile(dir=folder, prefix=f'.{target.name}.',
+                                                     suffix='.part', delete=False) as handle:
                         temp = Path(handle.name)
                         for data in response.iter_content(1024 * 1024):
                             handle.write(data)
