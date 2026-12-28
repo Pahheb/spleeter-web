@@ -1,0 +1,8 @@
+# Optional size optimization for self-hosted CPU images.
+services:
+  api: &cpu-build
+    build:
+      args:
+        CPU_WHEELS: "1"
+  celery-fast: *cpu-build
+  celery-slow: *cpu-build

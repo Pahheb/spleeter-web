@@ -13,3 +13,26 @@ frontend/assets/
 frontend/node_modules
 frontend/src
 frontend/webpack-stats.json
+
+# Never send local data, credentials or other worktrees to a builder.
+.worktrees
+.agents
+.aws
+.codex
+**/.env*
+**/*.pem
+**/*.key
+**/*.sqlite*
+**/*.db
+**/*.log
+**/__pycache__
+**/node_modules
+.venv
+venv
+media
+pretrained_models
+celery
+certbot
+**/*.pt
+**/*.ckpt
+**/*.th

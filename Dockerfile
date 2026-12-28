@@ -13,7 +13,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ffmpeg git
 COPY --from=denoland/deno:bin-2.5.6 /deno /usr/local/bin/deno
 
 COPY requirements.txt requirements-spleeter.txt /webapp/
-RUN pip install --upgrade pip wheel && pip install -r requirements.txt
+ARG CPU_WHEELS=0
+ENV PIP_NO_CACHE_DIR=1
+RUN pip install --upgrade pip wheel && \
+    if [ "$CPU_WHEELS" = 1 ]; then pip install --index-url https://download.pytorch.org/whl/cpu torch==2.9.1 torchaudio==2.9.1; fi && \
+    pip install -r requirements.txt
 RUN pip install -r requirements-spleeter.txt --no-dependencies
 
 # Hugging Face CLI

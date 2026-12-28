@@ -1,0 +1,11 @@
+# Apply after the existing build overlay. Use distinct tags even when building
+# against an existing installation with upstream images already cached.
+services:
+  api: &local-backend
+    image: spleeter-local/backend:${LOCAL_TAG:-cpu}
+  celery-fast: *local-backend
+  celery-slow: *local-backend
+  frontend:
+    image: spleeter-local/frontend:${LOCAL_TAG:-cpu}
+  nginx:
+    image: spleeter-local/nginx:${LOCAL_TAG:-cpu}
