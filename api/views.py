@@ -1,4 +1,7 @@
 from sys import platform
+import uuid
+from django.db import transaction
+from django.utils import timezone
 
 from django.db.models import Q
 from django.db.models.deletion import ProtectedError
@@ -170,7 +173,8 @@ class SourceFileView(viewsets.ModelViewSet):
 
 class SourceTrackRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
     """View that handles SourceTrack deletion and retrieval."""
-    queryset = SourceTrack.objects.all()
+    queryset = SourceTrack.objects.select_related('source_file').prefetch_related(
+        'static', 'dynamic__additional_stems')
     serializer_class = LiteSourceTrackSerializer
     lookup_field = 'id'
 
@@ -221,7 +225,8 @@ class SourceTrackRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView
 
 class SourceTrackListView(generics.ListAPIView):
     """View that handles listing SourceTracks."""
-    queryset = SourceTrack.objects.all()
+    queryset = SourceTrack.objects.select_related('source_file').prefetch_related(
+        'static', 'dynamic__additional_stems')
     serializer_class = LiteSourceTrackSerializer
 
 class FileSourceTrackView(generics.CreateAPIView):
@@ -230,7 +235,8 @@ class FileSourceTrackView(generics.CreateAPIView):
 
 class YTSourceTrackView(generics.CreateAPIView):
     """View that handles SourceTrack creation from user-imported YouTube links."""
-    queryset = SourceTrack.objects.all()
+    queryset = SourceTrack.objects.select_related('source_file').prefetch_related(
+        'static', 'dynamic__additional_stems')
     serializer_class = YTSourceTrackSerializer
 
     def create(self, request, *args, **kwargs):
@@ -296,50 +302,40 @@ class YTSourceTrackView(generics.CreateAPIView):
             # YouTube library is flaky, so Celery will retry up to 2 additional times
             print(error)
 
-class DynamicMixCreateView(generics.ListCreateAPIView):
-    """View that handles creating a DynamicMix instance."""
-    serializer_class = FullDynamicMixSerializer
-    queryset = DynamicMix.objects.all()
+class ModelCapabilitiesView(APIView):
+    def get(self, request):
+        return JsonResponse({'deformer': settings.DEFORMER_ENABLED,
+                             'overlap': settings.DEFORMER_OVERLAP})
 
+
+class MixCreateView(generics.ListCreateAPIView):
     def create(self, request, *args, **kwargs):
-        """Handle DynamicMix creation."""
         serializer = self.get_serializer(data=request.data)
-        if serializer.is_valid():
-            return super().create(request, *args, **kwargs)
+        if not serializer.is_valid():
+            return JsonResponse({'status': 'error', 'errors': [
+                str(message) for errors in serializer.errors.values() for message in errors
+            ]}, status=400)
+        task_id = str(uuid.uuid4())
+        try:
+            with transaction.atomic():
+                mix = serializer.save(celery_id=task_id)
+        except IntegrityError:
+            return JsonResponse({'status': 'error', 'errors': ['A mix with these options already exists.']},
+                                status=400)
+        try:
+            self.task.apply_async(args=[str(mix.pk)], task_id=task_id)
+        except Exception:
+            self.queryset.filter(pk=mix.pk).update(
+                status=TaskStatus.ERROR, date_finished=timezone.now(), error='Cannot queue separation')
+            return JsonResponse({'status': 'error', 'errors': ['Cannot queue separation. Check Redis.']},
+                                status=503)
+        return JsonResponse(serializer.data, status=201)
 
-        if 'non_field_errors' in serializer.errors:
-            # Check if there already exists a static mix with same requested parts
-            errors = list(map(str, serializer.errors['non_field_errors']))
-            if len(errors) == 1 and 'unique set' in errors[0]:
-                return JsonResponse(
-                    {
-                        'status':
-                        'error',
-                        'errors': [
-                            'A dynamic mix for this model already exists with the specified model and parameters.'
-                        ]
-                    },
-                    status=400)
-        elif 'args' in serializer.errors:
-            # Incomplete separator args given
-            return JsonResponse(
-                {
-                    'status': 'error',
-                    'errors': [serializer.errors['args']]
-                },
-                status=400)
 
-        return JsonResponse({
-            'status': 'error',
-            'errors': ['Unknown error']
-        }, status=400)
-
-    def perform_create(self, serializer):
-        instance = serializer.save()
-        # Kick off task in background
-        result = create_dynamic_mix.delay(str(instance.id))
-        # Set the celery task ID in the model
-        DynamicMix.objects.filter(id=instance.id).update(celery_id=result.id)
+class DynamicMixCreateView(MixCreateView):
+    serializer_class = FullDynamicMixSerializer
+    queryset = DynamicMix.objects.prefetch_related('additional_stems')
+    task = create_dynamic_mix
 
 
 class DynamicMixRetrieveDestroyView(generics.RetrieveDestroyAPIView):
@@ -353,65 +349,15 @@ class DynamicMixRetrieveDestroyView(generics.RetrieveDestroyAPIView):
         celery_id = dynamic_mix.celery_id
         # Revoke the celery task
         print('Revoking celery task:', celery_id)
-        app.control.revoke(celery_id, terminate=True, signal=KILL_SIGNAL)
+        if celery_id:
+            app.control.revoke(celery_id, terminate=True, signal=KILL_SIGNAL)
         return super().destroy(request, *args, **kwargs)
 
 
-class StaticMixCreateView(generics.ListCreateAPIView):
-    """View that handles creating StaticMix"""
+class StaticMixCreateView(MixCreateView):
     serializer_class = FullStaticMixSerializer
     queryset = StaticMix.objects.all()
-
-    def create(self, request, *args, **kwargs):
-        """Handle StaticMix creation."""
-        serializer = self.get_serializer(data=request.data)
-        if serializer.is_valid():
-            return super().create(request, *args, **kwargs)
-
-        if 'non_field_errors' in serializer.errors:
-            # Check if there already exists a static mix with same requested parts
-            errors = list(map(str, serializer.errors['non_field_errors']))
-            if len(errors) == 1 and 'unique set' in errors[0]:
-                return JsonResponse(
-                    {
-                        'status':
-                        'error',
-                        'errors': [
-                            'A static mix for this model already exists with these parts, or the task is still in progress.'
-                        ]
-                    },
-                    status=400)
-        elif 'checked' in serializer.errors:
-            # Ensure user leaves at least one part unchecked and one part checked
-            # This is also validated on frontend
-            return JsonResponse(
-                {
-                    'status': 'error',
-                    'errors': [serializer.errors['checked']]
-                },
-                status=400)
-        elif 'args' in serializer.errors:
-            # Incomplete separator args given
-            return JsonResponse(
-                {
-                    'status': 'error',
-                    'errors': [serializer.errors['args']]
-                },
-                status=400)
-
-        return JsonResponse(
-            {
-                'status': 'error',
-                'errors': ['Unknown error: ' + str(serializer.errors)]
-            },
-            status=400)
-
-    def perform_create(self, serializer):
-        instance = serializer.save()
-        # Kick off separation task in background
-        result = create_static_mix.delay(str(instance.id))
-        # Set the celery task ID in the model
-        StaticMix.objects.filter(id=instance.id).update(celery_id=result.id)
+    task = create_static_mix
 
 
 class StaticMixRetrieveDestroyView(generics.RetrieveDestroyAPIView):
@@ -425,7 +371,8 @@ class StaticMixRetrieveDestroyView(generics.RetrieveDestroyAPIView):
         celery_id = static_mix.celery_id
         # Revoke the celery task
         print('Revoking celery task:', celery_id)
-        app.control.revoke(celery_id, terminate=True, signal=KILL_SIGNAL)
+        if celery_id:
+            app.control.revoke(celery_id, terminate=True, signal=KILL_SIGNAL)
         return super().destroy(request, *args, **kwargs)
 
 class YTAudioDownloadTaskRetrieveView(generics.RetrieveAPIView):

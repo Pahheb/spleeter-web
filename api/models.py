@@ -9,6 +9,7 @@ import mutagen
 from mutagen.easyid3 import EasyID3
 from mutagen.id3 import ID3NoHeaderError
 
+from . import stems
 from .validators import *
 from .youtubedl import get_meta_info
 
@@ -77,6 +78,7 @@ DEMUCS_FAMILY = [
 ]
 
 SEP_CHOICES = [
+    (stems.DEFORMER, 'DeFormer'),
     (SPLEETER, 'Spleeter'),
     (SPLEETER_PIANO, 'Spleeter with Piano'),
     (
@@ -329,30 +331,25 @@ class StaticMix(models.Model):
             return self.file.url
         return ''
 
+    selected_parts = models.CharField(max_length=180, null=True, blank=True)
+
+    def parts(self):
+        if self.selected_parts:
+            return self.selected_parts.split(',')
+        return [p for p in stems.LEGACY if getattr(self, p)]
+
     def formatted_name(self):
         """
         Produce a string with the format like:
         "Artist - Title (vocals, drums, bass, other)"
         """
         prefix_lst = [self.source_track.artist, ' - ', self.source_track.title]
-        parts_lst = []
-        if self.vocals:
-            parts_lst.append('vocals')
-        if self.drums:
-            parts_lst.append('drums')
-        if self.bass:
-            parts_lst.append('bass')
-        if self.piano:
-            parts_lst.append('piano')
-        if self.guitar:
-            parts_lst.append('guitar')
-        if self.other:
-            parts_lst.append('other')
-
+        parts_lst = self.parts()
         prefix = ''.join(prefix_lst)
         parts = ','.join(parts_lst)
 
-        suffix = f'{self.get_bitrate_display()},{self.separator}'
+        label = stems.suffix(self.separator_args) if self.separator == stems.DEFORMER else self.separator
+        suffix = f'{self.get_bitrate_display()},{label}'
         if self.separator in DEMUCS_FAMILY:
             random_shifts = self.separator_args['random_shifts']
             suffix += f',{random_shifts} shifts'
@@ -377,6 +374,8 @@ class StaticMix(models.Model):
 
     def get_extra_info(self):
         """Get extra information about the mix"""
+        if self.separator == stems.DEFORMER:
+            return stems.extra_info(self)
         if self.separator == SPLEETER:
             return [f'{self.get_bitrate_display()}', '4 stems (16 kHz)']
         elif self.separator == SPLEETER_PIANO:
@@ -407,11 +406,18 @@ class StaticMix(models.Model):
                 info_arr.append(f'Alpha: {self.separator_args["alpha"]}')
 
             return info_arr
+
     class Meta:
-        unique_together = [[
-            'source_track', 'separator', 'separator_args', 'bitrate',
-            'vocals', 'drums', 'bass', 'other', 'guitar', 'piano'
-        ]]
+        constraints = [
+            models.UniqueConstraint(
+                fields=('source_track', 'separator', 'separator_args', 'bitrate',
+                        'vocals', 'drums', 'bass', 'other', 'guitar', 'piano'),
+                condition=models.Q(selected_parts__isnull=True), name='unique_legacy_mix'),
+            models.UniqueConstraint(
+                fields=('source_track', 'separator', 'separator_args', 'bitrate', 'selected_parts'),
+                condition=models.Q(selected_parts__isnull=False), name='unique_selected_mix'),
+        ]
+
 
 # pylint: disable=unsubscriptable-object
 class DynamicMix(models.Model):
@@ -479,6 +485,17 @@ class DynamicMix(models.Model):
         """Get the title."""
         return self.source_track.title
 
+    def stem_files(self):
+        files = {name: getattr(self, name + '_file') for name in stems.LEGACY}
+        files.update({stem.name: stem.file for stem in self.additional_stems.all()})
+        return {key: value for key, value in files.items() if value}
+
+    def stem_urls(self):
+        return {name: field.url for name, field in self.stem_files().items()}
+
+    def parts(self):
+        return stems.available(self.separator, self.separator_args)
+
     def formatted_prefix(self):
         """
         Produce a string with the format like:
@@ -491,6 +508,8 @@ class DynamicMix(models.Model):
         Produce a string describing the separator model and random shift value:
         "[Demucs, 0]"
         """
+        if self.separator == stems.DEFORMER:
+            return f'[{self.get_bitrate_display()},{stems.suffix(self.separator_args)}]'
         if self.separator == SPLEETER or self.separator == SPLEETER_PIANO:
             return f'[{self.get_bitrate_display()},{self.separator}]'
         elif self.separator in BS_ROFORMER_FAMILY:
@@ -558,6 +577,8 @@ class DynamicMix(models.Model):
 
     def get_extra_info(self):
         """Get extra information about the mix"""
+        if self.separator == stems.DEFORMER:
+            return stems.extra_info(self)
         if self.separator == SPLEETER:
             return [f'{self.get_bitrate_display()}', '4 stems (16 kHz)']
         elif self.separator == SPLEETER_PIANO:
@@ -593,3 +614,13 @@ class DynamicMix(models.Model):
         unique_together = [[
             'source_track', 'separator', 'separator_args', 'bitrate'
         ]]
+
+
+class DynamicMixStem(models.Model):
+    id = models.AutoField(primary_key=True)
+    mix = models.ForeignKey(DynamicMix, related_name='additional_stems', on_delete=models.CASCADE)
+    name = models.CharField(max_length=32)
+    file = models.FileField(max_length=255)
+
+    class Meta:
+        unique_together = [('mix', 'name')]

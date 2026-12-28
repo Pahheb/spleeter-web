@@ -62,16 +62,8 @@ def delete_static_mix(sender, instance, using, **kwargs):
           sender=DynamicMix,
           dispatch_uid='delete_dynamic_mix_signal')
 def delete_dynamic_mix(sender, instance, using, **kwargs):
-    if instance.vocals_file:
-        instance.vocals_file.delete()
-    if instance.other_file:
-        instance.other_file.delete()
-    if instance.piano_file:
-        instance.piano_file.delete()
-    if instance.bass_file:
-        instance.bass_file.delete()
-    if instance.drums_file:
-        instance.drums_file.delete()
+    for field in instance.stem_files().values():
+        field.delete(save=False)
 
     # Delete directory
     if str(instance.id):

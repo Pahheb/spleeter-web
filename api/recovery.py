@@ -14,6 +14,8 @@ from .models import (BS_ROFORMER_5S_GUITAR, BS_ROFORMER_5S_PIANO,
                      SPLEETER, SPLEETER_PIANO, XUMX, DynamicMix, SourceFile,
                      SourceTrack, StaticMix, TaskStatus)
 from .util import get_valid_filename
+from . import stems
+from .models import DynamicMixStem
 
 """
 This module implements best-effort recovery of lost database entries from the files
@@ -29,15 +31,14 @@ Parsing is lossy (filenames were sanitized with get_valid_filename), so recovere
 metadata is a best-effort starting point that the user reviews before importing.
 """
 
-KNOWN_SEPARATORS = frozenset([SPLEETER, SPLEETER_PIANO, D3NET, XUMX] +
+KNOWN_SEPARATORS = frozenset([stems.DEFORMER, SPLEETER, SPLEETER_PIANO, D3NET, XUMX] +
                              BS_ROFORMER_FAMILY + DEMUCS_FAMILY)
 PIANO_SEPARATORS = frozenset(
     [SPLEETER_PIANO, BS_ROFORMER_5S_PIANO, BS_ROFORMER_6S])
 GUITAR_SEPARATORS = frozenset([BS_ROFORMER_5S_GUITAR, BS_ROFORMER_6S])
 
-STEM_NAMES = frozenset(
-    ['vocals', 'drums', 'bass', 'other', 'piano', 'guitar'])
-STEM_ORDER = ['vocals', 'drums', 'bass', 'piano', 'guitar', 'other']
+STEM_NAMES = frozenset(stems.LEGACY + stems.NATIVE)
+STEM_ORDER = ['vocals', 'drums', 'bass', 'piano', 'guitar', 'other', *stems.NATIVE[4:]]
 
 # Inverse of OutputFormat labels used in mix filename suffixes
 BITRATE_DISPLAY_TO_VALUE = {
@@ -64,7 +65,7 @@ UPLOAD_FILE_EXTS = frozenset(settings.VALID_FILE_EXT) | frozenset(
 # The greedy prefix binds to the *last* "(parts) [suffix]" group, so titles that
 # themselves contain parentheses parse correctly.
 MIX_FILENAME_RE = re.compile(
-    r'^(?P<prefix>.*) \((?P<parts>[a-z,]+)\) \[(?P<suffix>[^\[\]]*)\]\.(?P<ext>[A-Za-z0-9]+)$'
+    r'^(?P<prefix>.*) \((?P<parts>[a-z_,]+)\) \[(?P<suffix>[^\[\]]*)\]\.(?P<ext>[A-Za-z0-9]+)$'
 )
 
 
@@ -100,7 +101,14 @@ def parse_mix_suffix(suffix):
         separator_args = {}
     else:
         separator = tokens[1]
-        if separator in DEMUCS_FAMILY:
+        if separator == stems.DEFORMER:
+            try:
+                separator_args = stems.deformer_args(dict(
+                    checkpoint=tokens[2], mode=int(tokens[3].removesuffix('s')),
+                    overlap=float(tokens[4].removeprefix('overlap '))))
+            except (ValueError, IndexError):
+                return None
+        elif separator in DEMUCS_FAMILY:
             random_shifts = 0
             for token in tokens[2:]:
                 match = re.fullmatch(r'(\d+) shifts', token)
@@ -155,6 +163,9 @@ def parse_mix_filename(filename):
         parts = match.group('parts').split(',')
         if set(parts) <= STEM_NAMES:
             info = parse_mix_suffix(match.group('suffix'))
+            if info is None:
+                return dict(prefix=match.group('prefix'), parts=[], parsed=False, normalized=True,
+                            separator=stems.DEFORMER, separator_args={}, bitrate=DEFAULT_BITRATE)
             info.update({
                 'prefix': match.group('prefix'),
                 'parts': parts,
@@ -290,6 +301,23 @@ def parse_mix_dir(dir_id):
     else:
         mix_type = 'dynamic'
         parts = [stem for stem in STEM_ORDER if stem in stem_files]
+
+    if primary['separator'] == stems.DEFORMER:
+        args = primary['separator_args']
+        if not args or any(not p['parsed'] or p['separator'] != stems.DEFORMER
+                           or p['separator_args'] != args or p['bitrate'] != primary['bitrate']
+                           for p in parses):
+            return None
+        allowed = stems.available(stems.DEFORMER, args)
+        if mix_type == 'dynamic':
+            if set(stem_files) != set(allowed) or len(files) != len(allowed):
+                return None
+            parts = list(allowed)
+        else:
+            try:
+                parts = stems.selection(parts, allowed)
+            except ValueError:
+                return None
 
     # Default the row-level preview to the accompaniment ('other') stem
     preview_file = stem_files.get('other') or stem_files.get(
@@ -578,6 +606,10 @@ def import_mix(item):
                                 if info['separator'] in GUITAR_SEPARATORS else None,
                                 status=TaskStatus.DONE,
                                 error='')
+                if mix.separator == stems.DEFORMER:
+                    mix.selected_parts = ','.join(info['parts'])
+                    mix.piano = 'piano' in info['parts']
+                    mix.guitar = 'guitar' in info['parts']
                 mix.file.name = os.path.join(settings.SEPARATE_DIR, dir_id,
                                              info['files'][0])
                 mix.save()
@@ -592,12 +624,16 @@ def import_mix(item):
                                  source_track=track,
                                  status=TaskStatus.DONE,
                                  error='')
-                for stem in ['vocals', 'other', 'bass', 'drums', 'piano', 'guitar']:
+                for stem in stems.LEGACY:
                     if stem in info['stem_files']:
                         getattr(mix, f'{stem}_file').name = os.path.join(
                             settings.SEPARATE_DIR, dir_id,
                             info['stem_files'][stem])
                 mix.save()
+                for stem, filename in info['stem_files'].items():
+                    if stem not in stems.LEGACY:
+                        DynamicMixStem.objects.create(mix=mix, name=stem, file=os.path.join(
+                            settings.SEPARATE_DIR, dir_id, filename))
                 DynamicMix.objects.filter(id=dir_id).update(
                     date_created=info['date'], date_finished=info['date'])
     except IntegrityError as error:

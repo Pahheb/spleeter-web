@@ -3,8 +3,12 @@ from django.conf import settings
 from django.conf.urls.static import static
 
 from . import views
+from .exports import MixExport, StemArchive
 
 urlpatterns = [
+    path('api/models/', views.ModelCapabilitiesView.as_view()),
+    path('api/mix/dynamic/<uuid:id>/export/', MixExport.as_view()),
+    path('api/mix/dynamic/<uuid:id>/stems.zip', StemArchive.as_view()),
     path('api/search/', views.YouTubeSearchView.as_view()),
     path('api/source-file/all/', views.SourceFileListView.as_view()),
     path(

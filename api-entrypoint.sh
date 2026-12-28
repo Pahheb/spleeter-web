@@ -11,8 +11,7 @@ if [[ -z "${DJANGO_DEVELOPMENT}" ]]; then
 fi
 
 echo "Applying migrations"
-python3.11 manage.py makemigrations api
-python3.11 manage.py migrate
+python3.11 manage.py migrate --noinput || exit 1
 
 echo "Starting server"
 if [[ -z "${DJANGO_DEVELOPMENT}" ]]; then

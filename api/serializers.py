@@ -1,5 +1,8 @@
+from django.conf import settings
+from django.db.models import Q
 from rest_framework import serializers
 from .models import *
+from . import stems
 from .validators import is_valid_youtube
 """
 This module defines Django serializers.
@@ -51,137 +54,108 @@ class SourceFileSerializer(serializers.ModelSerializer):
                   'youtube_fetch_task')
 
 class LiteDynamicMixSerializer(serializers.ModelSerializer):
-    """Serializer for DynamicMix model with minimal information."""
-    # The status of the source separation task
     status = ChoicesSerializerField()
-    # Extra information about mix
-    extra_info = serializers.ListField(child=serializers.CharField(),
-                                       source='get_extra_info',
-                                       read_only=True)
+    separator_args = PickledObjectSerializerField(read_only=True)
+    extra_info = serializers.ListField(source='get_extra_info', read_only=True)
 
     class Meta:
         model = DynamicMix
-        fields = ('id', 'source_track', 'separator', 'bitrate', 'extra_info',
-                  'artist', 'title', 'vocals_url', 'other_url', 'piano_url',
-                  'bass_url', 'drums_url', 'guitar_url', 'status', 'error', 'date_created',
-                  'date_finished')
+        fields = ('id', 'source_track', 'separator', 'separator_args', 'bitrate', 'extra_info',
+                  'artist', 'title', 'vocals_url', 'other_url', 'piano_url', 'bass_url',
+                  'drums_url', 'guitar_url', 'parts', 'stem_urls', 'status', 'error',
+                  'date_created', 'date_finished')
+
 
 class LiteStaticMixSerializer(serializers.ModelSerializer):
-    """Serializer for StaticMix model with minimal information."""
-    # The status of the source separation task
     status = ChoicesSerializerField()
-    # Extra information about mix
-    extra_info = serializers.ListField(child=serializers.CharField(),
-                                       source='get_extra_info',
-                                       read_only=True)
+    separator_args = PickledObjectSerializerField(read_only=True)
+    extra_info = serializers.ListField(source='get_extra_info', read_only=True)
 
     class Meta:
         model = StaticMix
-        fields = ('id', 'source_track', 'separator', 'extra_info', 'artist',
-                  'title', 'vocals', 'drums', 'bass', 'other', 'piano', 'guitar', 'status', 'url',
-                  'error', 'date_created', 'date_finished')
+        fields = ('id', 'source_track', 'separator', 'separator_args', 'bitrate', 'extra_info',
+                  'artist', 'title', 'vocals', 'drums', 'bass', 'other', 'piano', 'guitar',
+                  'parts', 'status', 'url', 'error', 'date_created', 'date_finished')
 
-class FullDynamicMixSerializer(serializers.ModelSerializer):
-    """Serializer for DynamicMix model."""
+
+def validate_args(data):
+    separator = data.setdefault('separator', SPLEETER)
+    args = data['separator_args']
+    data.setdefault('bitrate', OutputFormat.MP3_256.value)
+    if separator in LEGACY_SEPARATORS:
+        raise serializers.ValidationError({'separator': 'This separator is no longer available.'})
+    if not isinstance(args, dict):
+        raise serializers.ValidationError({'args': 'Expected a dictionary of model options.'})
+    if separator == stems.DEFORMER:
+        if not settings.DEFORMER_ENABLED:
+            raise serializers.ValidationError({'args': 'Enable the optional DeFormer worker first.'})
+        try:
+            data['separator_args'] = stems.deformer_args(args, settings.DEFORMER_OVERLAP)
+        except ValueError as exc:
+            raise serializers.ValidationError({'args': str(exc)})
+    elif separator in DEMUCS_FAMILY:
+        shifts = args.get('random_shifts')
+        if type(shifts) is not int or shifts < 0:
+            raise serializers.ValidationError({'args': 'Expected non-negative integer random_shifts.'})
+
+
+def check_duplicate(model, data, fields):
+    filters = {key: data.get(key) for key in fields}
+    # Older clients omitted optional parts. NULL and false both mean unselected.
+    query = model.objects.all()
+    if model == StaticMix and 'selected_parts' not in fields:
+        for part in ('guitar', 'piano'):
+            if not filters[part]:
+                filters.pop(part)
+                query = query.filter(Q(**{part: False}) | Q(**{part + '__isnull': True}))
+    if query.filter(**filters).exists():
+        raise serializers.ValidationError('A mix with these options already exists or is queued.')
+    return data
+
+
+MIX_FIELDS = ('source_track', 'separator', 'separator_args', 'bitrate')
+
+
+class FullDynamicMixSerializer(LiteDynamicMixSerializer):
     separator_args = PickledObjectSerializerField()
-    # The status of the source separation task
-    status = ChoicesSerializerField()
 
     def validate(self, data):
-        """
-        Validate request data to ensure all separator args are included.
+        validate_args(data)
+        return check_duplicate(DynamicMix, data, MIX_FIELDS)
 
-        :param data: Request data
-        """
-        if data['separator'] in LEGACY_SEPARATORS:
-            raise serializers.ValidationError({
-                'separator':
-                'D3Net and X-UMX are no longer available for new mixes.'
-            })
+    class Meta(LiteDynamicMixSerializer.Meta):
+        fields = LiteDynamicMixSerializer.Meta.fields + ('celery_id',)
+        read_only_fields = ('celery_id', 'error', 'date_finished')
+        validators = []  # Check after normalization.
 
-        args = data['separator_args']
-        if data['separator'] in DEMUCS_FAMILY:
-            try:
-                random_shifts = args['random_shifts']
-                if random_shifts < 0:
-                    raise serializers.ValidationError(
-                        {'args': 'Random shifts must be greater than 0.'})
-            except KeyError:
-                raise serializers.ValidationError(
-                    {'args': "Must include 'random_shifts' argument."})
 
-        return data
-
-    class Meta:
-        model = DynamicMix
-        fields = ('id', 'celery_id', 'source_track', 'separator',
-                  'separator_args', 'bitrate', 'artist', 'title',
-                  'vocals_url', 'other_url', 'piano_url', 'bass_url', 'drums_url', 'guitar_url', 'status',
-                  'error', 'date_created', 'date_finished')
-
-class FullStaticMixSerializer(serializers.ModelSerializer):
-    """Serializer for StaticMix model."""
+class FullStaticMixSerializer(LiteStaticMixSerializer):
     separator_args = PickledObjectSerializerField()
-    # The status of the source separation task
-    status = ChoicesSerializerField()
+    parts = serializers.ListField(child=serializers.CharField(), required=False)
 
     def validate(self, data):
-        """
-        Validate request data to ensure that the user does not separate a source track
-        with zero or all four parts checked. Also validate separator args.
+        validate_args(data)
+        available = stems.available(data['separator'], data['separator_args'])
+        parts = data.pop('parts', None)
+        if parts is None and data['separator'] != stems.DEFORMER:
+            parts = [p for p in available if data.get(p)]
+        try:
+            selected = stems.selection(parts, available)
+        except ValueError as exc:
+            raise serializers.ValidationError({'checked': str(exc)})
+        for part in stems.LEGACY:
+            data[part] = part in selected
+        if data['separator'] == stems.DEFORMER:
+            data['selected_parts'] = ','.join(selected)
+            return check_duplicate(StaticMix, data, MIX_FIELDS + ('selected_parts',))
+        return check_duplicate(StaticMix, data, MIX_FIELDS + stems.LEGACY)
 
-        :param data: Request data
-        """
-        all_checked = data['vocals'] and data['drums'] and data[
-            'bass'] and data['other']
-        none_checked = not (data['vocals'] or data['drums'] or data['bass']
-                            or data['other'])
+    class Meta(LiteStaticMixSerializer.Meta):
+        fields = LiteStaticMixSerializer.Meta.fields + ('celery_id',)
+        read_only_fields = ('celery_id', 'error', 'date_finished')
+        extra_kwargs = {key: {'required': False} for key in stems.LEGACY}
+        validators = []
 
-        if data['separator'] == SPLEETER_PIANO:
-            all_checked = all_checked and data['piano']
-            none_checked = none_checked and not data['piano']
-        elif data['separator'] == BS_ROFORMER_5S_PIANO:
-            all_checked = all_checked and data['piano']
-            none_checked = none_checked and not data['piano']
-        elif data['separator'] == BS_ROFORMER_5S_GUITAR:
-            all_checked = all_checked and data['guitar']
-            none_checked = none_checked and not data['guitar']
-        elif data['separator'] == BS_ROFORMER_6S:
-            all_checked = all_checked and data['guitar'] and data['piano']
-            none_checked = none_checked and not data['guitar'] and not data['piano']
-
-        if all_checked:
-            raise serializers.ValidationError(
-                {'checked': 'You must leave at least one part unchecked.'})
-        if none_checked:
-            raise serializers.ValidationError(
-                {'checked': 'You must check at least one part.'})
-
-        args = data['separator_args']
-        if data['separator'] in LEGACY_SEPARATORS:
-            raise serializers.ValidationError({
-                'separator':
-                'D3Net and X-UMX are no longer available for new mixes.'
-            })
-
-        if data['separator'] in DEMUCS_FAMILY:
-            try:
-                random_shifts = args['random_shifts']
-                if random_shifts < 0:
-                    raise serializers.ValidationError(
-                        {'args': 'Random shifts must be greater than 0.'})
-            except KeyError:
-                raise serializers.ValidationError(
-                    {'args': "Must include 'random_shifts' argument."})
-
-        return data
-
-    class Meta:
-        model = StaticMix
-        fields = ('id', 'celery_id', 'source_track', 'separator',
-                  'separator_args', 'bitrate', 'artist', 'title',
-                  'vocals', 'drums', 'bass', 'other', 'guitar', 'piano', 'status', 'url', 'error',
-                  'date_created', 'date_finished')
 
 class LiteSourceTrackSerializer(serializers.ModelSerializer):
     """Serializer for representing a SourceTrack along with its associated mixes. Minimal information."""
