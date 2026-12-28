@@ -4,9 +4,9 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from pathlib import Path
 
 import numpy as np
-from pathlib import Path
 
 from django.http import FileResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
@@ -55,6 +55,8 @@ class StemArchive(APIView):
         files = mix.stem_files()
         if not files or not set(files).issubset(stems.LEGACY + stems.NATIVE):
             return JsonResponse({'error': 'Missing or invalid stems'}, status=409)
+        if mix.separator == stems.DEFORMER and set(files) != set(mix.parts()):
+            return JsonResponse({'error': 'Incomplete DeFormer separation'}, status=409)
         response = StreamingHttpResponse(archive(files, output_format_to_ext(mix.bitrate)),
                                          content_type='application/zip')
         response['Content-Disposition'] = f'attachment; filename="{mix.pk}.zip"'
