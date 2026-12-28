@@ -1,0 +1,4 @@
+# Install with AMD's stable whl-next index, choosing the device extra at build time.
+torch==2.15.0+rocm10.2.0
+torchaudio==2.11.1+rocm10.2.0
+rocm==10.2.0

@@ -1,0 +1,7 @@
+services:
+  celery-slow:
+    build:
+      context: .
+      dockerfile: rocm.Dockerfile
+      args:
+        ROCM_ARCH: ${ROCM_ARCH:?Set ROCM_ARCH to your GPU target}
