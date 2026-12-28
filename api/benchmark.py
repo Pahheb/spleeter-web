@@ -1,0 +1,128 @@
+"""Opt-in local FP32 benchmark. Raw reference arrays must stay outside the repository."""
+import argparse
+import json
+from importlib.util import find_spec
+import os
+import random
+import resource
+import statistics
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    models = ['htdemucs', 'htdemucs_ft', 'hdemucs_mmi', 'mdx_extra', 'bs_roformer_6s']
+    if find_spec('api.separators.deformer_separator'):
+        from .stems import CHECKPOINTS
+        models.extend('deformer_' + key for key in CHECKPOINTS)
+    parser.add_argument('model', choices=models)
+    parser.add_argument('audio', type=Path)
+    parser.add_argument('--device', choices=['cpu', 'rocm', 'cuda'], default='cpu')
+    parser.add_argument('--runs', type=int, default=3)
+    parser.add_argument('--shifts', type=int, default=0)
+    parser.add_argument('--reference', type=Path, help='Private .npy reference written on CPU, read on GPU')
+    args = parser.parse_args()
+    if args.shifts < 0:
+        parser.error('Shifts cannot be negative')
+    if args.runs < 1:
+        parser.error('At least one run required')
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'django_react.settings')
+    import django
+    django.setup()
+    import torch
+    from .devices import resolve
+    from .tasks import get_separator
+    device = resolve(args.device)
+    gpu = device != 'cpu'
+
+    def clock():
+        if gpu:
+            torch.cuda.synchronize()
+        return time.perf_counter()
+
+    if gpu:
+        torch.cuda.reset_peak_memory_stats()
+
+    model_id = args.model
+    options = dict(random_shifts=args.shifts)
+    if model_id.startswith('deformer_'):
+        options = dict(mode=12, overlap=0.5, checkpoint=model_id[len('deformer_'):])
+        model_id = 'deformer'
+    separator = get_separator(model_id, options, 0, not gpu)
+    start = clock()
+    model = separator.load() if model_id == 'deformer' else separator.get_model()
+    loaded = clock()
+
+    # Fixed FFmpeg stereo decode for all backends. Benchmark model time independently of codecs.
+    pcm = subprocess.check_output(['ffmpeg', '-v', 'error', '-nostdin', '-i', str(args.audio),
+                                   '-ar', '44100', '-ac', '2', '-f', 'f32le', '-'])
+    wave = torch.from_numpy(np.frombuffer(pcm, dtype='<f4').copy().reshape(-1, 2).T).contiguous()
+    del pcm
+
+    def infer():
+        random.seed(0)
+        torch.manual_seed(0)
+        if model_id == 'deformer':
+            return list(separator.infer(model, wave, 44100).values())
+        if model_id == 'bs_roformer_6s':
+            return [torch.from_numpy(x) for x in separator.demix(wave.numpy(), model).values()]
+        return list(separator.infer(model, wave))
+
+    values = infer()
+    first = clock()
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, value in enumerate(values):
+            if value.shape != wave.shape or not torch.isfinite(value).all():
+                raise RuntimeError(f'Invalid output {i}: {value.shape}')
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'f32le', '-ar', '44100', '-ac', '2',
+                            '-i', '-', '-c:a', 'pcm_f32le', str(Path(tmp, f'{i}.wav'))],
+                           input=value.T.contiguous().numpy().tobytes(), check=True)
+    end = clock()
+    del values
+    timings = []
+    for i in range(args.runs):
+        t = clock()
+        values = infer()
+        timings.append(clock() - t)
+        if any(value.shape != wave.shape or not torch.isfinite(value).all() for value in values):
+            raise RuntimeError('Invalid timed model output')
+        if i < args.runs - 1:
+            del values
+    duration = wave.size(-1) / 44100
+    median = statistics.median(timings)
+    report = dict(model=args.model, options=options, runtime=torch.__version__, backend=device,
+                  gpu=torch.cuda.get_device_name() if gpu else None, precision='FP32',
+                  frames=wave.size(-1), channels=2, stems=len(values), duration_s=duration,
+                  load_s=loaded-start, decode_and_first_inference_s=first-loaded,
+                  inference_s=timings, median_s=median, end_to_end_s=end-start, rtf=median/duration,
+                  peak_allocated_bytes=torch.cuda.max_memory_allocated() if gpu else None,
+                  peak_reserved_bytes=torch.cuda.max_memory_reserved() if gpu else None,
+                  host_max_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                  finite=all(bool(torch.isfinite(v).all()) for v in values))
+    if not report['finite']:
+        raise RuntimeError('Non-finite samples in timed inference')
+    if args.reference:
+        if gpu:
+            ref = np.load(args.reference, mmap_mode='r', allow_pickle=False)
+            if ref.shape != (len(values), *wave.shape):
+                raise ValueError('Reference shape mismatch')
+            errors = []
+            for value, baseline in zip(values, ref):
+                diff = value.numpy() - baseline
+                errors.append(dict(max_abs=float(np.max(np.abs(diff))), mae=float(np.mean(np.abs(diff))),
+                                   rms=float(np.sqrt(np.mean(diff**2))),
+                                   relative_l2=float(np.linalg.norm(diff)/max(np.linalg.norm(baseline), 1e-12))))
+            report['differences'] = errors
+        else:
+            with args.reference.open('xb') as handle:
+                np.save(handle, np.stack([v.numpy() for v in values]), allow_pickle=False)
+    print(json.dumps(report), flush=True)
+
+
+if __name__ == '__main__':
+    main()

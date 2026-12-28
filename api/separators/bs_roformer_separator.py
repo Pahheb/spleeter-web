@@ -1,4 +1,5 @@
-import gc
+import os
+import hashlib
 import subprocess
 from pathlib import Path
 from typing import Dict
@@ -72,9 +73,12 @@ def try_download_model(model_dir: Path = DEFAULT_MODEL_DIR,
 
 def load_config(config_path):
     """Load YAML config with support for !!python/tuple tags."""
+    class ConfigLoader(yaml.SafeLoader):
+        pass
+    ConfigLoader.add_constructor('tag:yaml.org,2002:python/tuple',
+                                 lambda loader, node: tuple(loader.construct_sequence(node)))
     with open(config_path, 'r') as f:
-        # Use UnsafeLoader to support !!python/tuple tags
-        config = yaml.load(f, Loader=yaml.UnsafeLoader)
+        config = yaml.load(f, Loader=ConfigLoader)
     # Convert to OmegaConf for convenient attribute access
     return OmegaConf.create(config)
 
@@ -132,6 +136,12 @@ class BSRoformerSeparator:
     def get_model(self):
         """Load BS-RoFormer model from checkpoint."""
         # Download model if not present
+        if self.model_path == DEFAULT_MODEL_PATH and not self.model_path.exists():
+            old = DEFAULT_MODEL_DIR / 'BS-Rofo-SW-Fixed.ckpt'
+            if old.is_file() and old.with_suffix('.yaml').is_file():
+                with old.open('rb') as f:
+                    if hashlib.file_digest(f, 'sha256').hexdigest() == '24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e':
+                        self.model_path, self.config_path = old, old.with_suffix('.yaml')
         try_download_model(DEFAULT_MODEL_DIR, self.model_path, self.config_path)
         
         # Load config if not already loaded
@@ -153,7 +163,7 @@ class BSRoformerSeparator:
         model = BSRoformer(**model_config)
         
         # Load checkpoint
-        checkpoint = torch.load(self.model_path, map_location='cpu')
+        checkpoint = torch.load(self.model_path, map_location='cpu', weights_only=True)
         model.load_state_dict(checkpoint)
         model.to(self.device).eval()
         
@@ -187,12 +197,17 @@ class BSRoformerSeparator:
         if length_init > 2 * (C - step) and (C - step > 0):
             mix_tensor = nn.functional.pad(mix_tensor, (C - step, C - step), mode='reflect')
         
+        policy = os.getenv('BS_ROFORMER_ACCUMULATION_DEVICE') or 'auto'
+        if policy not in ('auto', 'cpu', 'device'):
+            raise ValueError('BS_ROFORMER_ACCUMULATION_DEVICE must be auto, cpu or device')
+        accumulator = 'cpu' if policy == 'cpu' or (policy == 'auto' and torch.version.hip) else device
+
         # Set up windows for fade-in/out
-        fadein = torch.linspace(0, 1, fade_size).to(device)
-        fadeout = torch.linspace(1, 0, fade_size).to(device)
-        window_start = torch.ones(C).to(device)
-        window_middle = torch.ones(C).to(device)
-        window_finish = torch.ones(C).to(device)
+        fadein = torch.linspace(0, 1, fade_size).to(accumulator)
+        fadeout = torch.linspace(1, 0, fade_size).to(accumulator)
+        window_start = torch.ones(C).to(accumulator)
+        window_middle = torch.ones(C).to(accumulator)
+        window_finish = torch.ones(C).to(accumulator)
         window_start[-fade_size:] *= fadeout
         window_finish[:fade_size] *= fadein
         window_middle[:fade_size] *= fadein
@@ -210,8 +225,8 @@ class BSRoformerSeparator:
         
         with torch.inference_mode():
             req_shape = (S,) + tuple(mix_tensor.shape)
-            result = torch.zeros(req_shape, dtype=torch.float32, device=device)
-            counter = torch.zeros(req_shape, dtype=torch.float32, device=device)
+            result = torch.zeros(req_shape, dtype=torch.float32, device=accumulator)
+            counter = torch.zeros(mix_tensor.shape[1], dtype=torch.float32, device=accumulator)
             batch_data = []
             batch_locations = []
             
@@ -233,14 +248,14 @@ class BSRoformerSeparator:
                     # Process in batches
                     if len(batch_data) >= batch_size or (i >= mix_tensor.shape[1]):
                         arr = torch.stack(batch_data, dim=0)
-                        x = model(arr)
+                        x = model(arr).float().to(accumulator)
                         
                         for j in range(len(batch_locations)):
                             start, l = batch_locations[j]
                             window = window_middle
                             if start == 0:
                                 window = window_start
-                            elif i >= mix_tensor.shape[1]:
+                            elif start + step >= mix_tensor.shape[1]:
                                 window = window_finish
                             
                             result[..., start:start + l] += x[j][..., :l] * window[..., :l]
@@ -252,8 +267,11 @@ class BSRoformerSeparator:
                         batch_locations = []
             
             # Normalize by overlap counter
-            estimated_sources = result / counter.clamp(min=1e-10)
+            estimated_sources = result.div_(counter.clamp_min_(1e-10))
             
+            if not torch.isfinite(estimated_sources).all():
+                raise RuntimeError('BS-RoFormer returned non-finite samples')
+
             # Remove padding
             if length_init > 2 * (C - step) and (C - step > 0):
                 estimated_sources = estimated_sources[..., (C - step):-(C - step)]
@@ -362,8 +380,8 @@ class BSRoformerSeparator:
         
         # Free GPU memory
         del model
-        torch.cuda.empty_cache()
-        gc.collect()
+        if self.device == 'cuda':
+            torch.cuda.empty_cache()
         
         # Combine selected parts
         final_source = None
@@ -407,8 +425,8 @@ class BSRoformerSeparator:
         
         # Free GPU memory
         del model
-        torch.cuda.empty_cache()
-        gc.collect()
+        if self.device == 'cuda':
+            torch.cuda.empty_cache()
         
         # Export all stems
         for stem_name, source in output_sources.items():

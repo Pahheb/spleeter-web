@@ -1,12 +1,11 @@
-import gc
 from pathlib import Path
 
 import torch
 
-from billiard.exceptions import SoftTimeLimitExceeded
-from billiard.pool import Pool
 from demucs.pretrained import get_model, ModelLoadingError
-from demucs.separate import *
+from demucs.apply import apply_model, BagOfModels
+from demucs.htdemucs import HTDemucs
+from demucs.separate import load_track
 from django.conf import settings
 from spleeter.audio.adapter import AudioAdapter
 from api.models import OutputFormat
@@ -45,44 +44,40 @@ class DemucsSeparator:
         try:
             model = get_model(self.model_name, self.repo)
         except ModelLoadingError as error:
-            fatal(error.args[0])
+            raise RuntimeError(str(error)) from error
 
-        if isinstance(model, BagOfModels):
-            print(f"Selected model is a bag of {len(model.models)} models. "
-                "You will see that many progress bars per track.")
-            if self.segment is not None:
-                for sub in model.models:
-                    sub.segment = self.segment
-        else:
-            if self.segment is not None:
-                model.segment = self.segment
-
+        limit = (model.max_allowed_segment if isinstance(model, BagOfModels)
+                 else model.segment if isinstance(model, HTDemucs) else float('inf'))
+        if self.segment is not None and not 0 < self.segment <= limit:
+            raise ValueError(f'Invalid DEMUCS_SEGMENT_SIZE for {self.model_name} (maximum {limit}s)')
+        self.sample_rate = model.samplerate
         model.cpu()
         model.eval()
         return model
 
+    @torch.inference_mode()
     def apply_model(self, model, input_path: Path):
         """Applies model to waveform file"""
         print(f"Separating track {input_path}")
         wav = load_track(input_path, model.audio_channels, model.samplerate)
 
+        return self.infer(model, wav)
+
+    @torch.inference_mode()
+    def infer(self, model, wav):
         ref = wav.mean(0)
-        wav -= ref.mean()
-        wav /= ref.std()
-        raw_sources = apply_model(model,
-                              wav[None],
-                              device=self.device,
-                              shifts=self.shifts,
-                              split=self.split,
-                              overlap=self.overlap,
-                              progress=True,
-                              num_workers=self.workers)[0]
-        raw_sources *= ref.std()
+        std = ref.std(unbiased=ref.numel() > 1)
+        if std.item() == 0:
+            std = torch.ones_like(std)
+        # Demucs accumulates on mix.device and transfers only split segments.
+        raw_sources = apply_model(model, ((wav - ref.mean()) / std)[None],
+                                  device=self.device, shifts=self.shifts, split=self.split,
+                                  overlap=self.overlap, progress=True, segment=self.segment,
+                                  num_workers=self.workers)[0]
+        raw_sources *= std
         raw_sources += ref.mean()
-        if not settings.CPU_SEPARATION:
-            del model
-            torch.cuda.empty_cache()
-            gc.collect()
+        if not torch.isfinite(raw_sources).all():
+            raise RuntimeError('Demucs returned non-finite samples')
         return raw_sources
 
     def create_static_mix(self, parts, input_path: str, output_path: Path):
@@ -100,8 +95,7 @@ class DemucsSeparator:
 
         final_source = None
 
-        for source, name in zip(raw_sources,
-                                ['drums', 'bass', 'other', 'vocals']):
+        for source, name in zip(raw_sources, model.sources):
             if not parts[name]:
                 continue
 
@@ -126,26 +120,8 @@ class DemucsSeparator:
         model = self.get_model()
         raw_sources = self.apply_model(model, input_path)
 
-        # Export all sources in parallel
-        pool = Pool()
-        tasks = []
-
-        for source, name in zip(raw_sources,
-                                ['drums', 'bass', 'other', 'vocals']):
-
-            source = source.cpu().transpose(0, 1).numpy()
-            filename = f'{name}.{self.audio_format}'
-
-            print(f'Exporting {filename}...')
-            task = pool.apply_async(
-                self.audio_adapter.save,
-                (output_path / filename, source, self.sample_rate,
-                 self.audio_format, self.audio_bitrate))
-            tasks.append(task)
-
-        try:
-            pool.close()
-            pool.join()
-        except SoftTimeLimitExceeded as e:
-            pool.terminate()
-            raise e
+        # Do not fork another pool after initializing an accelerator.
+        for source, name in zip(raw_sources, model.sources):
+            filename = output_path / f'{name}.{self.audio_format}'
+            self.audio_adapter.save(str(filename), source.cpu().T.numpy(), self.sample_rate,
+                                    self.audio_format, self.audio_bitrate)
