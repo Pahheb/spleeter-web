@@ -50,7 +50,7 @@ def main():
         torch.cuda.reset_peak_memory_stats()
 
     model_id = args.model
-    options = dict(random_shifts=args.shifts)
+    options = {} if model_id == 'bs_roformer_6s' else dict(random_shifts=args.shifts)
     if model_id.startswith('deformer_'):
         options = dict(mode=12, overlap=0.5, checkpoint=model_id[len('deformer_'):])
         model_id = 'deformer'
@@ -58,6 +58,15 @@ def main():
     start = clock()
     model = separator.load() if model_id == 'deformer' else separator.get_model()
     loaded = clock()
+    if model_id == 'deformer':
+        options.update(batch_size=separator.batch, low_memory=separator.low,
+                       slice_elements=separator.slice_elements)
+    elif model_id == 'bs_roformer_6s':
+        options.update(batch_size=int(separator.config.inference.batch_size),
+                       overlap=int(separator.config.inference.num_overlap),
+                       segment_frames=int(separator.config.inference.dim_t))
+    else:
+        options.update(segment=separator.segment, overlap=separator.overlap)
 
     # Fixed FFmpeg stereo decode for all backends. Benchmark model time independently of codecs.
     pcm = subprocess.check_output(['ffmpeg', '-v', 'error', '-nostdin', '-i', str(args.audio),
