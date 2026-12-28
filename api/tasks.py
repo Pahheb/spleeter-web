@@ -5,7 +5,7 @@ import shutil
 from typing import Dict, List
 import traceback
 
-from billiard.context import Process
+from .inference import run_separation
 from billiard.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -17,9 +17,6 @@ from .models import (DEMUCS_FAMILY, D3NET, SPLEETER, SPLEETER_PIANO, XUMX, BS_RO
                      BS_ROFORMER_FAMILY,
                      DynamicMix, SourceFile, StaticMix, TaskStatus,
                      YTAudioDownloadTask)
-from .separators.demucs_separator import DemucsSeparator
-from .separators.spleeter_separator import SpleeterSeparator
-from .separators.bs_roformer_separator import BSRoformerSeparator
 from .util import ALL_PARTS, ALL_PARTS_5_PIANO, ALL_PARTS_5_GUITAR, ALL_PARTS_6, output_format_to_ext, get_valid_filename
 from .youtubedl import download_audio
 
@@ -36,11 +33,11 @@ def get_separator(separator: str, separator_args: Dict, bitrate: int,
     if separator in LEGACY_SEPARATORS:
         raise ValueError(
             f'{separator} is no longer supported for new separations.')
-    if separator == SPLEETER:
-        return SpleeterSeparator(cpu_separation, bitrate, False)
-    if separator == SPLEETER_PIANO:
-        return SpleeterSeparator(cpu_separation, bitrate, True)
+    if separator in (SPLEETER, SPLEETER_PIANO):
+        from .separators.spleeter_separator import SpleeterSeparator
+        return SpleeterSeparator(cpu_separation, bitrate, separator == SPLEETER_PIANO)
     if separator in BS_ROFORMER_FAMILY:
+        from .separators.bs_roformer_separator import BSRoformerSeparator
         # Map separator to stem_mode
         stem_mode_map = {
             BS_ROFORMER: '4stem',
@@ -51,6 +48,7 @@ def get_separator(separator: str, separator_args: Dict, bitrate: int,
         stem_mode = stem_mode_map.get(separator, '4stem')
         return BSRoformerSeparator(cpu_separation=cpu_separation, output_format=bitrate, stem_mode=stem_mode)
     if separator in DEMUCS_FAMILY:
+        from .separators.demucs_separator import DemucsSeparator
         random_shifts = separator_args.get('random_shifts', 0)
         return DemucsSeparator(separator, cpu_separation, bitrate,
                                random_shifts)
@@ -70,7 +68,7 @@ def create_static_mix(static_mix_id):
         print('StaticMix does not exist')
         return
     static_mix.status = TaskStatus.IN_PROGRESS
-    static_mix.save()
+    static_mix.save(force_update=True)
 
     ext = output_format_to_ext(static_mix.bitrate)
 
@@ -86,18 +84,6 @@ def create_static_mix(static_mix_id):
                                     static_mix_id)
 
         pathlib.Path(directory).mkdir(parents=True, exist_ok=True)
-        try:
-            separator = get_separator(static_mix.separator,
-                                      static_mix.separator_args,
-                                      static_mix.bitrate,
-                                      settings.CPU_SEPARATION)
-        except ValueError as exc:
-            static_mix.status = TaskStatus.ERROR
-            static_mix.error = str(exc)
-            static_mix.date_finished = timezone.now()
-            static_mix.save()
-            return
-
         parts = {
             'vocals': static_mix.vocals,
             'drums': static_mix.drums,
@@ -119,20 +105,7 @@ def create_static_mix(static_mix_id):
         path = static_mix.source_path() if is_local else static_mix.source_url(
         )
 
-        if not settings.CPU_SEPARATION:
-            # For GPU separation, do separation in separate process.
-            # Otherwise, GPU memory is not automatically freed afterwards
-            process_eval = Process(target=separator.create_static_mix,
-                                   args=(parts, path, rel_path))
-            process_eval.start()
-            try:
-                process_eval.join()
-            except SoftTimeLimitExceeded as e:
-                # Kill process if user aborts task
-                process_eval.terminate()
-                raise e
-        else:
-            separator.create_static_mix(parts, path, rel_path)
+        run_separation(static_mix, path, rel_path, parts)
 
         # Check file exists
         if os.path.exists(rel_path):
@@ -151,7 +124,7 @@ def create_static_mix(static_mix_id):
                 os.remove(rel_path)
                 # Remove empty directory
                 os.rmdir(rel_path_dir)
-            static_mix.save()
+            static_mix.save(force_update=True)
         else:
             raise Exception('Error writing to file')
     except FileNotFoundError as error:
@@ -160,7 +133,7 @@ def create_static_mix(static_mix_id):
         static_mix.status = TaskStatus.ERROR
         static_mix.date_finished = timezone.now()
         static_mix.error = str(error)
-        static_mix.save()
+        static_mix.save(force_update=True)
     except SoftTimeLimitExceeded:
         print('Aborted!')
     except Exception as error:
@@ -168,7 +141,7 @@ def create_static_mix(static_mix_id):
         static_mix.status = TaskStatus.ERROR
         static_mix.date_finished = timezone.now()
         static_mix.error = str(error)
-        static_mix.save()
+        static_mix.save(force_update=True)
 
 @app.task()
 def create_dynamic_mix(dynamic_mix_id):
@@ -184,7 +157,7 @@ def create_dynamic_mix(dynamic_mix_id):
         print('DynamicMix does not exist')
         return
     dynamic_mix.status = TaskStatus.IN_PROGRESS
-    dynamic_mix.save()
+    dynamic_mix.save(force_update=True)
 
     try:
         # Get paths
@@ -196,18 +169,6 @@ def create_dynamic_mix(dynamic_mix_id):
         rel_path = os.path.join(settings.MEDIA_ROOT, rel_media_path)
 
         pathlib.Path(directory).mkdir(parents=True, exist_ok=True)
-        try:
-            separator = get_separator(dynamic_mix.separator,
-                                      dynamic_mix.separator_args,
-                                      dynamic_mix.bitrate,
-                                      settings.CPU_SEPARATION)
-        except ValueError as exc:
-            dynamic_mix.status = TaskStatus.ERROR
-            dynamic_mix.error = str(exc)
-            dynamic_mix.date_finished = timezone.now()
-            dynamic_mix.save()
-            return
-
         all_parts = ALL_PARTS_5_PIANO if dynamic_mix.separator == SPLEETER_PIANO else ALL_PARTS
         if dynamic_mix.separator == BS_ROFORMER_5S_GUITAR:
             all_parts = ALL_PARTS_5_GUITAR
@@ -222,20 +183,7 @@ def create_dynamic_mix(dynamic_mix_id):
         ) if is_local else dynamic_mix.source_url()
 
         # Do separation
-        if not settings.CPU_SEPARATION:
-            # For GPU separation, do separation in separate process.
-            # Otherwise, GPU memory is not automatically freed afterwards
-            process_eval = Process(target=separator.separate_into_parts,
-                                   args=(path, rel_path))
-            process_eval.start()
-            try:
-                process_eval.join()
-            except SoftTimeLimitExceeded as e:
-                # Kill process if user aborts task
-                process_eval.terminate()
-                raise e
-        else:
-            separator.separate_into_parts(path, rel_path)
+        run_separation(dynamic_mix, path, rel_path)
 
         ext = output_format_to_ext(dynamic_mix.bitrate)
         # Check all parts exist
@@ -258,7 +206,7 @@ def create_dynamic_mix(dynamic_mix_id):
         dynamic_mix.status = TaskStatus.ERROR
         dynamic_mix.date_finished = timezone.now()
         dynamic_mix.error = str(error)
-        dynamic_mix.save()
+        dynamic_mix.save(force_update=True)
     except SoftTimeLimitExceeded:
         print('Aborted!')
     except Exception as error:
@@ -266,7 +214,7 @@ def create_dynamic_mix(dynamic_mix_id):
         dynamic_mix.status = TaskStatus.ERROR
         dynamic_mix.date_finished = timezone.now()
         dynamic_mix.error = str(error)
-        dynamic_mix.save()
+        dynamic_mix.save(force_update=True)
 
 @app.task(autoretry_for=(Exception, ),
           default_retry_delay=3,
@@ -401,7 +349,7 @@ def save_to_local_storage(dynamic_mix,
     if 'guitar' in parts:
         dynamic_mix.guitar_file.name = rel_media_path_guitar
 
-    dynamic_mix.save()
+    dynamic_mix.save(force_update=True)
 
 def save_to_ext_storage(dynamic_mix, rel_path_dir, file_prefix: str,
                         file_suffix: str, ext: str, parts: List[str]):
@@ -433,6 +381,6 @@ def save_to_ext_storage(dynamic_mix, rel_path_dir, file_prefix: str,
     if 'guitar' in parts:
         dynamic_mix.guitar_file = content_files['guitar']
 
-    dynamic_mix.save()
+    dynamic_mix.save(force_update=True)
 
     shutil.rmtree(rel_path_dir, ignore_errors=True)
