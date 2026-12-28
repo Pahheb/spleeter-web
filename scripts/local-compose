@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Build the checkout and keep default self-hosted data outside the repository.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+project=${SPL_PROJECT:-spleeter-preview}
+export SPL_DATA_DIR=${SPL_DATA_DIR:-${XDG_DATA_HOME:-"$HOME/.local/share"}/"$project"}
+[[ "$SPL_DATA_DIR" == /* ]] || { echo "Use an absolute SPL_DATA_DIR" >&2; exit 2; }
+if [[ ${1:-} == init ]]; then
+    mkdir -p "$SPL_DATA_DIR/media" "$SPL_DATA_DIR/nginx"
+    if [[ ! -e "$SPL_DATA_DIR/nginx/templates" ]]; then
+        cp -R nginx/templates "$SPL_DATA_DIR/nginx/"
+    fi
+    exit 0
+fi
+if [[ $# -lt 2 || ! -d "$SPL_DATA_DIR/nginx/templates" || ! -d "$SPL_DATA_DIR/media" ]]; then
+    echo "Run scripts/local-compose init, then scripts/local-compose cpu|rocm|cuda COMPOSE_COMMAND ..." >&2
+    exit 2
+fi
+backend=$1
+shift
+export LOCAL_TAG=${LOCAL_TAG:-$project-$backend}
+export NGINX_PORT=${NGINX_PORT:-127.0.0.1:18492}
+export NGINX_PORT_SSL=${NGINX_PORT_SSL:-127.0.0.1:18493}
+export ENABLE_CROSS_ORIGIN_HEADERS=${ENABLE_CROSS_ORIGIN_HEADERS:-1}
+case "$backend" in
+    cpu|rocm) files=(docker-compose.yml docker-compose.build.yml docker-compose.build.local.yml docker-compose.build.cpu.yml) ;;
+    cuda) files=(docker-compose.gpu.yml docker-compose.build.gpu.yml docker-compose.build.local.yml) ;;
+    *) echo "Choose cpu, rocm or cuda" >&2; exit 2 ;;
+esac
+files+=(docker-compose.deformer.yml)
+if [[ $backend == rocm ]]; then
+    : "${ROCM_ARCH:?Set the target supported by the AMD wheels}"
+    : "${ROCM_RENDER_DEVICE:?Set the AMD render node}"
+    RENDER_GID=${RENDER_GID:-$(stat -c %g "$ROCM_RENDER_DEVICE")}
+    VIDEO_GID=${VIDEO_GID:-$(getent group video | cut -d: -f3)}
+    export RENDER_GID VIDEO_GID
+    files+=(docker-compose.rocm.yml docker-compose.build.rocm.yml)
+fi
+files+=(docker-compose.prod.yml docker-compose.prod.selfhost.yml docker-compose.local-data.yml)
+args=(-p "$project")
+for file in "${files[@]}"; do args+=(-f "$file"); done
+exec docker compose "${args[@]}" "$@"
