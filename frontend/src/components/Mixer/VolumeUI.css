@@ -72,3 +72,12 @@
 .btn-white {
   border-color: #999999 !important;
 }
+
+.volume-ui {
+  width: min(100%, 630px);
+}
+
+.volume-ui .vol-badge {
+  width: 100px;
+  white-space: normal;
+}

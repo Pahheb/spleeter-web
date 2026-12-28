@@ -1,3 +1,4 @@
+import { DeformerOptions, defaultDeformer } from '../../../models/MusicParts';
 import axios from 'axios';
 import * as React from 'react';
 import { Alert, Button, Modal } from 'react-bootstrap';
@@ -20,6 +21,7 @@ interface State {
    * Separator model.
    */
   model: string;
+  options: DeformerOptions;
   /**
    * Random shifts parameter (Demucs).
    */
@@ -46,6 +48,7 @@ class DynamicMixModal extends React.Component<Props, State> {
     super(props);
     this.state = {
       model: DEFAULT_MODEL,
+      options: defaultDeformer,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
       isCreating: false,
@@ -59,6 +62,7 @@ class DynamicMixModal extends React.Component<Props, State> {
   resetState = (): void => {
     this.setState({
       model: DEFAULT_MODEL,
+      options: defaultDeformer,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
       isCreating: false,
@@ -93,9 +97,12 @@ class DynamicMixModal extends React.Component<Props, State> {
     const data = {
       source_track: this.props.song.id,
       separator: this.state.model,
-      separator_args: {
-        random_shifts: this.state.randomShifts,
-      },
+      separator_args:
+        this.state.model === 'deformer'
+          ? this.state.options
+          : {
+              random_shifts: this.state.randomShifts,
+            },
       bitrate: this.state.outputFormat,
     };
 
@@ -122,8 +129,8 @@ class DynamicMixModal extends React.Component<Props, State> {
       });
   };
 
-  handleModelChange = (newModel: string): void => {
-    this.setState({ model: newModel });
+  handleModelChange = (newModel: string, options = defaultDeformer): void => {
+    this.setState({ model: newModel, options });
     console.log('Model change:', newModel);
   };
 
@@ -144,7 +151,7 @@ class DynamicMixModal extends React.Component<Props, State> {
       return null;
     }
 
-    const slowCpuModel = model.startsWith('bs_roformer');
+    const slowCpuModel = model === 'deformer' || model.startsWith('bs_roformer');
 
     return (
       <Modal size="lg" show={show} onHide={!isCreating ? this.onHide : undefined} onExited={this.onExited}>

@@ -1,3 +1,4 @@
+import { labels, PartId } from '../models/PartId';
 import * as React from 'react';
 import { Badge } from 'react-bootstrap';
 
@@ -83,6 +84,29 @@ export const GuitarBadge = (props: BadgeProps): JSX.Element => {
   return (
     <Badge pill className={props.className} variant={faded ? 'guitar-faded' : 'guitar'} title={title}>
       Guitar
+    </Badge>
+  );
+};
+
+export const StemBadge = ({ part, className }: { part: PartId; className?: string }): JSX.Element => {
+  const colors: Partial<Record<PartId, string>> = {
+    ac_guitar: '#975924',
+    e_guitar: '#684328',
+    wind: '#006e79',
+    pitched_perc: '#b04510',
+    keys: '#3a5996',
+    sitar: '#8c3274',
+    sfx: '#526168',
+    strings: '#604592',
+  };
+  return (
+    <Badge
+      pill
+      variant={part === 'other' ? 'accomp' : part}
+      title={labels[part]}
+      className={className}
+      style={colors[part] ? { backgroundColor: colors[part], color: 'white' } : undefined}>
+      {labels[part]}
     </Badge>
   );
 };

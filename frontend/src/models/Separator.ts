@@ -1,6 +1,7 @@
-export type SeparatorFamily = 'spleeter' | 'd3net' | 'xumx' | 'demucs' | 'bs_roformer';
+export type SeparatorFamily = 'deformer' | 'spleeter' | 'd3net' | 'xumx' | 'demucs' | 'bs_roformer';
 
 export type Separator =
+  | 'deformer'
   | 'spleeter'
   | 'spleeter_5stems'
   | 'd3net'
@@ -30,6 +31,7 @@ export type Separator =
 
 // Map of separator IDs to labels
 export const separatorLabelMap = {
+  deformer: 'DeFormer',
   spleeter: 'Spleeter',
   spleeter_5stems: 'Spleeter 5-stem',
   bs_roformer: 'BS-RoFormer 4-stem',

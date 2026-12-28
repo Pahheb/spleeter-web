@@ -1,3 +1,4 @@
+import { DeformerOptions, defaultDeformer } from '../../../models/MusicParts';
 import * as React from 'react';
 import { Col, Form, OverlayTrigger, ToggleButton, ToggleButtonGroup, Tooltip } from 'react-bootstrap';
 import { QuestionCircle } from 'react-bootstrap-icons';
@@ -17,12 +18,14 @@ import { isDemucsOrTasnet, Separator, SeparatorFamily } from '../../../models/Se
 
 interface Props {
   className: string;
-  handleModelChange: (newModel: string) => void;
+  handleModelChange: (newModel: string, options?: DeformerOptions) => void;
   handleRandomShiftsChange: (newRandomShifts: number) => void;
   handleOutputFormatChange: (newOutputFormat: number) => void;
 }
 
 interface State {
+  enabled: boolean;
+  options: DeformerOptions;
   /**
    * Selected separation model.
    */
@@ -48,6 +51,8 @@ class SeparatorFormGroup extends React.Component<Props, State> {
   constructor(props: Props) {
     super(props);
     this.state = {
+      enabled: false,
+      options: defaultDeformer,
       selectedModel: DEFAULT_MODEL,
       selectedModelFamily: DEFAULT_MODEL_FAMILY,
       randomShifts: 0,
@@ -55,11 +60,36 @@ class SeparatorFormGroup extends React.Component<Props, State> {
     };
   }
 
+  controller = new AbortController();
+
+  componentDidMount(): void {
+    fetch('/api/models/', { signal: this.controller.signal })
+      .then(r => r.json())
+      .then(data => {
+        if (!this.controller.signal.aborted) {
+          this.setState({ enabled: Boolean(data.deformer) });
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  componentWillUnmount(): void {
+    this.controller.abort();
+  }
+
+  changeOptions = (options: DeformerOptions): void => {
+    this.setState({ options });
+    this.props.handleModelChange('deformer', options);
+  };
+
   onModelFamilyChange = (modelFamily: SeparatorFamily): void => {
     this.setState({
       selectedModelFamily: modelFamily,
     });
-    if (modelFamily === 'spleeter') {
+    if (modelFamily === 'deformer') {
+      this.setState({ selectedModel: 'deformer' });
+      this.changeOptions(this.state.options);
+    } else if (modelFamily === 'spleeter') {
       this.onModelSelectChange(DEFAULT_SPLEETER_MODEL);
     } else if (modelFamily === 'demucs') {
       this.onModelSelectChange(DEFAULT_DEMUCS_MODEL);
@@ -217,9 +247,14 @@ class SeparatorFormGroup extends React.Component<Props, State> {
             <Col>
               <ToggleButtonGroup
                 type="radio"
-                name="options"
+                name="family"
                 value={selectedModelFamily}
                 onChange={this.onModelFamilyChange}>
+                {this.state.enabled && (
+                  <ToggleButton id="family-deformer" variant="outline-secondary" value="deformer">
+                    DeFormer
+                  </ToggleButton>
+                )}
                 <ToggleButton id="family-bsroformer" variant="outline-secondary" value="bs_roformer">
                   BS-RoFormer
                 </ToggleButton>
@@ -233,6 +268,45 @@ class SeparatorFormGroup extends React.Component<Props, State> {
             </Col>
           </Form.Row>
         </Form.Group>
+        {selectedModelFamily === 'deformer' && (
+          <div className="mt-3">
+            <Form.Label htmlFor="checkpoint">Checkpoint</Form.Label>
+            <Form.Control
+              as="select"
+              id="checkpoint"
+              value={this.state.options.checkpoint}
+              onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
+                this.changeOptions({
+                  ...this.state.options,
+                  checkpoint: e.target.value as DeformerOptions['checkpoint'],
+                })
+              }>
+              <option value="m">DeFormer-M · Recommended quality</option>
+              <option value="s">DeFormer-S · Lightweight</option>
+              <option value="paper">Paper</option>
+              <option value="paper_adv">Paper · Adversarial</option>
+            </Form.Control>
+            <ToggleButtonGroup
+              className="mt-2"
+              type="radio"
+              name="stem-mode"
+              value={this.state.options.mode}
+              onChange={(mode: DeformerOptions['mode']) => this.changeOptions({ ...this.state.options, mode })}>
+              {[4, 6, 12].map(mode => (
+                <ToggleButton key={mode} id={'mode-' + mode} variant="outline-secondary" value={mode}>
+                  {mode} stems
+                </ToggleButton>
+              ))}
+            </ToggleButtonGroup>
+            <small className="form-text text-muted">
+              Meta DeFormer ·{' '}
+              <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener noreferrer">
+                CC BY-NC 4.0
+              </a>{' '}
+              · Noncommercial use only
+            </small>
+          </div>
+        )}
         {selectedModelFamily === 'spleeter' && spleeterVariantPicker}
         {selectedModelFamily === 'demucs' && demucsVariantPicker}
         {selectedModelFamily === 'bs_roformer' && bsRoformerVariantPicker}

@@ -1,3 +1,4 @@
+import { labels } from '../../../models/PartId';
 import axios from 'axios';
 import * as React from 'react';
 import { Alert, Button, Modal } from 'react-bootstrap';
@@ -94,27 +95,7 @@ class DeleteStaticMixModal extends React.Component<Props, State> {
       return null;
     }
 
-    const parts: string[] = [];
-    if (mix.vocals) {
-      parts.push('vocals');
-    }
-    if (mix.other) {
-      parts.push('accompaniment');
-    }
-    if (mix.bass) {
-      parts.push('bass');
-    }
-    if (mix.drums) {
-      parts.push('drums');
-    }
-    if (mix.piano) {
-      parts.push('piano');
-    }
-    if (mix.guitar) {
-      parts.push('guitar');
-    }
-
-    const description = parts.join(', ');
+    const description = mix.parts.map(part => labels[part]).join(', ');
 
     return (
       <Modal show={show} onHide={!isDeleting ? this.onHide : undefined} onExited={this.onExited}>

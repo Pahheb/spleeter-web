@@ -3,7 +3,7 @@ import { Button, Col, Row } from 'react-bootstrap';
 import { Download } from 'react-bootstrap-icons';
 import ReactSlider from 'react-slider';
 import { PartId } from '../../models/PartId';
-import { AccompShortBadge, BassBadge, DrumsBadge, GuitarBadge, PianoBadge, VocalsBadge } from '../Badges';
+import { StemBadge } from '../Badges';
 import MuteButton from './MuteButton';
 import SoloButton from './SoloButton';
 import './VolumeUI.css';
@@ -32,27 +32,13 @@ const VolumeUI = (props: Props): JSX.Element => {
     props.onSoloClick(props.id, !event.ctrlKey && !event.metaKey && !event.shiftKey);
   };
 
-  const onVolChange = (value: number | number[] | undefined | null): void => {
+  const onVolChange = (value: number | readonly number[] | undefined | null): void => {
     if (typeof value === 'number') {
       props.onVolChange(props.id, value);
     }
   };
 
-  let badge = null;
-  if (props.id === 'vocals') {
-    badge = <VocalsBadge className="vol-badge" />;
-  } else if (props.id === 'accomp') {
-    badge = <AccompShortBadge className="vol-badge" />;
-  } else if (props.id === 'bass') {
-    badge = <BassBadge className="vol-badge" />;
-  } else if (props.id === 'drums') {
-    badge = <DrumsBadge className="vol-badge" />;
-  } else if (props.id === 'piano') {
-    badge = <PianoBadge className="vol-badge" />;
-  } else if (props.id === 'guitar') {
-    badge = <GuitarBadge className="vol-badge" />;
-  }
-
+  const badge = <StemBadge part={props.id} className="vol-badge" />;
   const trackInactive = props.isActive ? '' : 'track-inactive';
   return (
     <Row noGutters className="volume-ui">

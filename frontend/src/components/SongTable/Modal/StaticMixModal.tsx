@@ -1,3 +1,5 @@
+import { partsFor } from '../../../models/PartId';
+import { DeformerOptions, defaultDeformer } from '../../../models/MusicParts';
 import axios from 'axios';
 import * as React from 'react';
 import { Alert, Button, Modal } from 'react-bootstrap';
@@ -20,6 +22,7 @@ interface State {
    * Separator model.
    */
   model: string;
+  options: DeformerOptions;
   /**
    * Random shifts parameter (Demucs).
    */
@@ -28,30 +31,7 @@ interface State {
    * Output format/bitrate.
    */
   outputFormat: number;
-  /**
-   * Whether to include vocals.
-   */
-  vocals: boolean;
-  /**
-   * Whether to include drums.
-   */
-  drums: boolean;
-  /**
-   * Whether to include bass.
-   */
-  bass: boolean;
-  /**
-   * Whether to include accompaniment.
-   */
-  other: boolean;
-  /**
-   * Whether to include guitar.
-   */
-  guitar: boolean;
-  /**
-   * Whether to include piano.
-   */
-  piano: boolean;
+  selected: string[];
   /**
    * Whether currently in process of creating mix.
    */
@@ -70,14 +50,10 @@ class StaticMixModal extends React.Component<Props, State> {
     super(props);
     this.state = {
       model: DEFAULT_MODEL,
+      options: defaultDeformer,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
-      vocals: false, // Include vocals
-      drums: false, // Include drums
-      bass: false, // Include bass
-      other: false, // Include accompaniment
-      guitar: false, // Include guitar
-      piano: false, // Include piano
+      selected: [],
       isCreating: false,
       errors: [],
     };
@@ -89,14 +65,10 @@ class StaticMixModal extends React.Component<Props, State> {
   resetState = (): void => {
     this.setState({
       model: DEFAULT_MODEL,
+      options: defaultDeformer,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
-      vocals: false,
-      drums: false,
-      bass: false,
-      other: false,
-      guitar: false,
-      piano: false,
+      selected: [],
       isCreating: false,
       errors: [],
     });
@@ -129,16 +101,14 @@ class StaticMixModal extends React.Component<Props, State> {
     const data = {
       source_track: this.props.song.id,
       separator: this.state.model,
-      separator_args: {
-        random_shifts: this.state.randomShifts,
-      },
+      separator_args:
+        this.state.model === 'deformer'
+          ? this.state.options
+          : {
+              random_shifts: this.state.randomShifts,
+            },
       bitrate: this.state.outputFormat,
-      vocals: this.state.vocals,
-      drums: this.state.drums,
-      bass: this.state.bass,
-      other: this.state.other,
-      guitar: this.state.guitar,
-      piano: this.state.piano,
+      parts: this.state.selected,
     };
 
     this.setState({
@@ -166,11 +136,14 @@ class StaticMixModal extends React.Component<Props, State> {
 
   handleCheckboxChange = (event: React.ChangeEvent<HTMLInputElement>): void => {
     const { name, checked } = event.target;
-    this.setState({ [name]: checked, errors: [] } as any);
+    this.setState(({ selected }) => ({
+      selected: checked ? [...selected, name] : selected.filter(p => p !== name),
+      errors: [],
+    }));
   };
 
-  handleModelChange = (newModel: string): void => {
-    this.setState({ model: newModel });
+  handleModelChange = (newModel: string, options = defaultDeformer): void => {
+    this.setState({ model: newModel, options, selected: [] });
     console.log('Model change:', newModel);
   };
 
@@ -185,27 +158,16 @@ class StaticMixModal extends React.Component<Props, State> {
   };
 
   render(): JSX.Element | null {
-    const { model, vocals, drums, bass, other, guitar, piano, errors, isCreating } = this.state;
+    const { model, selected, options, errors, isCreating } = this.state;
     const { show, song } = this.props;
     if (!song) {
       return null;
     }
 
     // Display error if all or no parts are checked
-    let allChecked = vocals && drums && bass && other;
-    let noneChecked = !(vocals || drums || bass || other);
-    if (model === 'spleeter_5stems' || model === 'bs_roformer_5s_piano') {
-      allChecked = allChecked && piano;
-      noneChecked = noneChecked && !piano;
-    } else if (model === 'bs_roformer_5s_guitar') {
-      allChecked = allChecked && guitar;
-      noneChecked = noneChecked && !guitar;
-    } else if (model === 'bs_roformer_6s') {
-      allChecked = allChecked && guitar && piano;
-      noneChecked = noneChecked && !guitar && !piano;
-    }
-
-    const slowCpuModel = model.startsWith('bs_roformer');
+    const allChecked = selected.length === partsFor(model, options.mode).length;
+    const noneChecked = selected.length === 0;
+    const slowCpuModel = model === 'deformer' || model.startsWith('bs_roformer');
 
     return (
       <Modal size="lg" show={show} onHide={!isCreating ? this.onHide : undefined} onExited={this.onExited}>
@@ -214,6 +176,9 @@ class StaticMixModal extends React.Component<Props, State> {
         </Modal.Header>
         <Modal.Body>
           <StaticMixModalForm
+            selected={selected}
+            model={model}
+            mode={options.mode}
             song={song}
             handleCheckboxChange={this.handleCheckboxChange}
             handleModelChange={this.handleModelChange}

@@ -1,3 +1,4 @@
+import { DeformerOptions } from '../../../models/MusicParts';
 import * as React from 'react';
 import { Form } from 'react-bootstrap';
 import { SongData } from '../../../models/SongData';
@@ -7,7 +8,7 @@ import './MixModalForm.css';
 
 interface Props {
   song: SongData;
-  handleModelChange: (newModel: string) => void;
+  handleModelChange: (newModel: string, options?: DeformerOptions) => void;
   handleRandomShiftsChange: (newRandomShifts: number) => void;
   handleOutputFormatChange: (newOutputFormatChange: number) => void;
 }
@@ -17,12 +18,7 @@ interface Props {
  */
 class DynamicMixModalForm extends React.Component<Props> {
   render(): JSX.Element {
-    const {
-      song,
-      handleModelChange,
-      handleRandomShiftsChange,
-      handleOutputFormatChange,
-    } = this.props;
+    const { song, handleModelChange, handleRandomShiftsChange, handleOutputFormatChange } = this.props;
 
     return (
       <Form>

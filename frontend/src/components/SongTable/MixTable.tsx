@@ -8,7 +8,7 @@ import { DynamicMix } from '../../models/DynamicMix';
 import { separatorLabelMap } from '../../models/Separator';
 import { StaticMix } from '../../models/StaticMix';
 import { toLocaleDateTimeString, toRelativeDateSpan } from '../../Utils';
-import { AccompBadge, AllBadge, BassBadge, DrumsBadge, GuitarBadge, PianoBadge, VocalsBadge } from '../Badges';
+import { StemBadge, AllBadge } from '../Badges';
 import DeleteDynamicMixButton from './Button/DeleteDynamicMixButton';
 import DeleteStaticMixButton from './Button/DeleteStaticMixButton';
 import PausePlayButton from './Button/PausePlayButton';
@@ -132,12 +132,9 @@ const partsFormatter: ColumnFormatter<MixItem> = (cellContent, row) => {
     const mix = row.mix as StaticMix;
     return (
       <h5 className="mb-0">
-        {mix.vocals && <VocalsBadge />}
-        {mix.other && <AccompBadge />}
-        {mix.bass && <BassBadge />}
-        {mix.drums && <DrumsBadge />}
-        {mix.guitar && <GuitarBadge />}
-        {mix.piano && <PianoBadge />}
+        {mix.parts.map(part => (
+          <StemBadge key={part} part={part} />
+        ))}
       </h5>
     );
   } else {
@@ -172,6 +169,11 @@ const actionFormatter: ColumnFormatter<MixItem> = (cell, row, rowIndex, formatEx
     const mix = row.mix as DynamicMix;
     return (
       <div className="d-flex align-items-center justify-content-end">
+        {mix.status === 'Done' && (
+          <Button variant="success" href={'/api/mix/dynamic/' + mix.id + '/stems.zip'} title="Download all stems">
+            ZIP
+          </Button>
+        )}
         <DeleteDynamicMixButton onClick={onDeleteDynamicMixClick} mix={mix} />
       </div>
     );

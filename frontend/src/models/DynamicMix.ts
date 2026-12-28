@@ -1,3 +1,4 @@
+import { PartId } from './PartId';
 import { Separator } from './Separator';
 import { TaskStatus } from './TaskStatus';
 
@@ -6,6 +7,8 @@ import { TaskStatus } from './TaskStatus';
  */
 export interface DynamicMix {
   id: string;
+  parts: PartId[];
+  stem_urls: Partial<Record<PartId, string>>;
   source_track: string;
   separator: Separator;
   bitrate: number;

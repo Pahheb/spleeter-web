@@ -9,15 +9,7 @@ import { FADE_DURATION_MS } from '../../Constants';
 import { separatorLabelMap } from '../../models/Separator';
 import { SongData } from '../../models/SongData';
 import { StaticMix } from '../../models/StaticMix';
-import {
-  AccompShortBadge,
-  BassBadge,
-  DrumsBadge,
-  GuitarBadge,
-  OriginalBadge,
-  PianoBadge,
-  VocalsBadge,
-} from '../Badges';
+import { OriginalBadge, StemBadge } from '../Badges';
 import './MusicPlayer.css';
 
 interface Props {
@@ -56,16 +48,12 @@ class MusicPlayer extends React.Component<Props> {
         // Remove everything in brackets to save space
         <Badge variant="dark">{separatorLabelMap[staticMix.separator].replace(/ *\([^)]*\) */g, '')}</Badge>
       );
-      const vocalBadge = staticMix.vocals ? <VocalsBadge title="Vocals" /> : null;
-      const accompBadge = staticMix.other ? <AccompShortBadge title="Accompaniment" /> : null;
-      const bassBadge = staticMix.bass ? <BassBadge title="Bass" /> : null;
-      const drumsBadge = staticMix.drums ? <DrumsBadge title="Drums" /> : null;
-      const guitarBadge = staticMix.guitar ? <GuitarBadge title="Guitar" /> : null;
-      const pianoBadge = staticMix.piano ? <PianoBadge title="Piano" /> : null;
-
       audioTitleExtra = (
         <div className="badge-flex ml-2 mr-2">
-          {separatorBadge} {vocalBadge} {accompBadge} {bassBadge} {drumsBadge} {guitarBadge} {pianoBadge}
+          {separatorBadge}{' '}
+          {staticMix.parts.map(part => (
+            <StemBadge key={part} part={part} />
+          ))}
         </div>
       );
       audioList = [
