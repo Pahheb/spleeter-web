@@ -34,7 +34,15 @@ def run_separation(mix, source, destination, parts=None):
         process = subprocess.Popen([sys.executable, '-m', 'api.inference', str(request)],
                                    start_new_session=True)
         try:
-            code = process.wait()
+            while True:
+                try:
+                    code = process.wait(timeout=2)
+                    break
+                except subprocess.TimeoutExpired:
+                    # Celery revoke is a broadcast. A missed notification must
+                    # not leave a deleted job occupying the accelerator.
+                    if not type(mix).objects.filter(pk=mix.pk).exists():
+                        raise mix.DoesNotExist('Mix cancelled') from None
         except BaseException:
             stop_process(process)
             raise
