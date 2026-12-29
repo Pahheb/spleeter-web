@@ -14,7 +14,7 @@ from tqdm import tqdm
 
 from api import native_cache
 from api.models import OutputFormat
-from api.performance import Inference
+from api.performance import Inference, positive
 from api.util import output_format_to_ext, is_output_format_lossy
 from .bs_roformer import BSRoformer
 
@@ -150,6 +150,8 @@ class BSRoformerSeparator:
         # Load config if not already loaded
         if self.config is None:
             self.config = load_config(self.config_path)
+            if os.getenv('BS_ROFORMER_BATCH_SIZE'):
+                self.config.inference.batch_size = positive('BS_ROFORMER_BATCH_SIZE', 1)
         
     def get_model(self):
         """Load BS-RoFormer model from checkpoint."""
@@ -337,7 +339,7 @@ class BSRoformerSeparator:
         self._prepare()
         folder = Path(__file__).parent / 'bs_roformer'
         files = [__file__, folder / 'attend.py', folder / 'bs_roformer.py', self.model_path, self.config_path]
-        config = dict(rate=self.sample_rate, policy=vars(self.performance),
+        config = dict(rate=self.sample_rate, policy=vars(self.performance), batch=self.config.inference.batch_size,
                       accumulation=os.getenv('BS_ROFORMER_ACCUMULATION_DEVICE'))
         key = native_cache.identity(input_path, self.device, 'bs_roformer', config, files)
         return native_cache.cached(key, self.STEM_NAMES, mix.shape[-1], lambda: self.demix(mix, self.get_model()))

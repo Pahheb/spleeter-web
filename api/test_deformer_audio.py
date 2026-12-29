@@ -73,7 +73,13 @@ class AudioTests(TestCase):
             self.assertEqual(model.n_slots, 12)
             reference = adapter.infer(engine, signal, 44100)
             self.assertEqual(len(reference), 12)
+            adapter.rows, adapter.mlp_tokens = 3, 4096
+            if lowmem:
+                model.slots_per_decode = 2
+                model.attention_chunk_rows = 3
+            chunked = adapter.infer(engine, signal, 44100, names)
             for name in names:
+                torch.testing.assert_close(chunked[name], reference[name], rtol=2e-5, atol=2e-6)
                 torch.testing.assert_close(subset[name], reference[name], rtol=2e-5, atol=2e-6)
 
     def test_cache_across_modes_and_formats(self):

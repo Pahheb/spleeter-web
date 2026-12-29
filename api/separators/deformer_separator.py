@@ -107,7 +107,8 @@ def lowmem_model(model, device):
         raise RuntimeError('Rebuild the separation worker with DEFORMER_ZFTURBO=1.') from exc
     # Math SDPA on HIP materializes the attention matrix. Keep its row batch
     # small even when the checkpoint has many attention heads.
-    variant = DeFormerLowMem(model.cfg, slots_per_decode=1, attention_chunk_rows=4)
+    variant = DeFormerLowMem(model.cfg, slots_per_decode=positive('DEFORMER_SLOTS_PER_DECODE', 1),
+                             attention_chunk_rows=positive('DEFORMER_ATTENTION_ROWS', 4))
     variant.load_state_dict(model.state_dict(), strict=True, assign=True)
     return variant.to(device).eval()
 
@@ -156,6 +157,51 @@ def selected_decoder(separator, names):
         separator.cfg, net.n_slots = cfg, count
 
 
+@contextmanager
+def chunk_bottleneck(net, rows, mlp_tokens, zfturbo):
+    """Split only independent sequences and position-wise MLP inputs."""
+    if not mlp_tokens and (not rows or zfturbo):
+        yield
+        return
+    import torch
+
+    def chunked(forward, size, flatten=False):
+        def run(x):
+            data = x.reshape(-1, x.shape[-1]) if flatten else x
+            if data.size(0) <= size:
+                return forward(x)
+            return torch.cat([forward(piece) for piece in data.split(size)], dim=0).reshape_as(x)
+        return run
+
+    # ZFTurbo ties its MLP chunk to the number of attention rows. To vary
+    # these independently, use Meta's identical joint stack with local slices.
+    saved = []
+    previous_bottleneck = vars(net).get('_bottleneck')
+    try:
+        if zfturbo:
+            rows = net.attention_chunk_rows
+            net._bottleneck = lambda x: net.bottleneck(x)
+        for block in net.bottleneck.blocks:
+            layers = ((block.time_attn, rows, False), (block.freq_attn, rows, False),
+                      (block.mlp, mlp_tokens, True))
+            for layer, size, flatten in layers:
+                if size:
+                    saved.append((layer, vars(layer).get('forward')))
+                    layer.forward = chunked(layer.forward, size, flatten)
+        yield
+    finally:
+        for layer, previous in saved:
+            if previous is None:
+                del layer.forward
+            else:
+                layer.forward = previous
+        if zfturbo:
+            if previous_bottleneck is None:
+                del net._bottleneck
+            else:
+                net._bottleneck = previous_bottleneck
+
+
 class DeformerSeparator:
     def __init__(self, args, device, bitrate):
         self.args = args
@@ -165,7 +211,9 @@ class DeformerSeparator:
         self.batch = positive('DEFORMER_BATCH_SIZE', 1)
         self.zfturbo = args.get('lowmem', False)
         if self.zfturbo:
-            self.batch = 1
+            self.batch = positive('DEFORMER_LOWMEM_BATCH_SIZE', 1)
+        self.rows = positive('DEFORMER_ATTENTION_ROWS', 4) if os.getenv('DEFORMER_ATTENTION_ROWS') else None
+        self.mlp_tokens = positive('DEFORMER_MLP_ROWS', 1) if os.getenv('DEFORMER_MLP_ROWS') else None
         self.low = os.getenv('DEFORMER_LOW_MEMORY', 'auto')
         if self.low not in ('auto', '0', '1'):
             raise ValueError('DEFORMER_LOW_MEMORY must be auto, 0 or 1')
@@ -204,7 +252,8 @@ class DeformerSeparator:
         sliced = self.low != '0' and not self.zfturbo
         slices = low_memory(model.model, self.slice_elements) if sliced else nullcontext()
         with torch.inference_mode(), selected_decoder(model, names), slices, self.performance.kernels(self.device):
-            output = model.separate(wave, rate)
+            with chunk_bottleneck(model.model, self.rows, self.mlp_tokens, self.zfturbo):
+                output = model.separate(wave, rate)
         if set(output) != set(names) or any(t.shape != (2, wave.size(-1)) for t in output.values()):
             raise ValueError('Unexpected number of DeFormer channels or frames')
         return output

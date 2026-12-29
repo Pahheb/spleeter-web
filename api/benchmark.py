@@ -36,8 +36,28 @@ def main():
     parser.add_argument('--attention', choices=ATTENTION)
     parser.add_argument('--precision', choices=PRECISIONS)
     parser.add_argument('--stems', nargs='+', help='Decode a subset of native names for a static mix')
+    parser.add_argument('--batch-size', type=int)
+    parser.add_argument('--slice-elements', type=int)
+    parser.add_argument('--slots', type=int)
+    parser.add_argument('--attention-rows', type=int)
+    parser.add_argument('--mlp-rows', type=int, help='Independent positions per joint MLP call')
     args = parser.parse_args()
     family = 'DEFORMER' if args.model.startswith('deformer_') else 'BS_ROFORMER'
+    if args.batch_size is not None:
+        if family != 'DEFORMER' and args.model != 'bs_roformer_6s':
+            parser.error('Batch override requires DeFormer or BS-RoFormer')
+        key = 'DEFORMER_LOWMEM' if args.lowmem else family
+        os.environ[key + '_BATCH_SIZE'] = str(args.batch_size)
+    if args.slots is not None and not args.lowmem:
+        parser.error('Slots require --lowmem')
+    if args.slice_elements is not None and args.lowmem:
+        parser.error('Activation slicing is for Meta. Use --attention-rows and --mlp-rows for LowMem.')
+    for key, value in (('SLICE_ELEMENTS', args.slice_elements), ('ATTENTION_ROWS', args.attention_rows),
+                       ('SLOTS_PER_DECODE', args.slots), ('MLP_ROWS', args.mlp_rows)):
+        if value is not None:
+            if family != 'DEFORMER':
+                parser.error('DeFormer tuning requires a DeFormer model')
+            os.environ['DEFORMER_' + key] = str(value)
     if args.precision or args.attention:
         if family != 'DEFORMER' and args.model != 'bs_roformer_6s':
             parser.error('Precision and attention settings require DeFormer or BS-RoFormer')
@@ -94,7 +114,9 @@ def main():
     model = separator.load() if model_id == 'deformer' else separator.get_model()
     loaded = clock()
     if model_id == 'deformer':
-        options.update(batch_size=separator.batch, low_memory='zfturbo' if separator.zfturbo else separator.low,
+        options.update(attention_rows=getattr(model.model, 'attention_chunk_rows', separator.rows),
+                       mlp_rows=separator.mlp_tokens, slots=getattr(model.model, 'slots_per_decode', None),
+                       batch_size=separator.batch, low_memory='zfturbo' if separator.zfturbo else separator.low,
                        slice_elements=None if separator.zfturbo else separator.slice_elements)
     elif model_id == 'bs_roformer_6s':
         options.update(batch_size=int(separator.config.inference.batch_size),
