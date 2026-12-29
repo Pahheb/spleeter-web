@@ -52,9 +52,12 @@ def profile_window(model, gpu, report):
             name = type(module).__name__
             if name in ('JointAttention', 'RMSNorm', 'RotaryEmbedding', 'FeedForward',
                         'Linear', 'Conv2d', 'ConvTranspose2d', 'Conv1d', 'ConvTranspose1d',
-                        'BandSplit', 'MaskEstimator', 'Attention', 'JointFusionLayer',
+                        'BandSplit', 'MaskEstimator', 'Attention',
                         'DeMixBottleneck', 'LayerNorm', 'GELU'):
                 trace(module, 'forward', name)
+            if name == 'JointFusionLayer':
+                # Meta low_memory owns and removes this instance's forward.
+                trace(module, '_fuse', name)
             if name == 'RotaryEmbedding':
                 for key in ('rotate_queries_or_keys', 'rotate'):
                     if hasattr(module, key):

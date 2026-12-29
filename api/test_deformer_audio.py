@@ -63,7 +63,11 @@ class AudioTests(TestCase):
             adapter = DeformerSeparator(dict(lowmem=lowmem, overlap=0.5), 'cpu', 0)
             adapter.slice_elements = 20000
             engine = Separator(model, batch_size=2, overlap=0.5)
-            subset = adapter.infer(engine, signal, 44100, names)
+            from .profiling import profile_window
+            stats = {}
+            with profile_window(model, False, stats):
+                subset = adapter.infer(engine, signal, 44100, names)
+            self.assertIn('JointFusionLayer', stats['inclusive_ms'])
             self.assertEqual(tuple(subset), names)
             self.assertEqual(model.bottleneck.n_slots, 12)
             self.assertEqual(model.n_slots, 12)

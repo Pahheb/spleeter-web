@@ -130,13 +130,17 @@ def selected_decoder(separator, names):
     net.n_slots = len(ids)
     try:
         if hasattr(net, '_decode_slots'):
+            bound = '_decode_slots' in vars(net)
             decode = net._decode_slots
             net._decode_slots = lambda slots, levels, indices: decode(
                 slots, levels, [ids[i] for i in indices])
             try:
                 yield
             finally:
-                del net._decode_slots
+                if bound:
+                    net._decode_slots = decode
+                else:
+                    del net._decode_slots
         else:
             readout = net.upsamplers[-1]
             original = readout.slots
