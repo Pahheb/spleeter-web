@@ -22,6 +22,18 @@ class RunnerTests(TestCase):
         self.assertIn('backend=cpu precision=BF16 attention=auto rotary=complex', ' '.join(logs.output))
         separator.return_value.separate_into_parts.assert_called_once_with('input', 'output')
 
+    @patch('api.tuning.replay_tuning')
+    @patch('api.tasks.get_separator')
+    @patch('api.devices.resolve', return_value='cpu')
+    def test_no_tuning_for_cpu(self, resolve, separator, replay):
+        from .inference import separate
+        from .performance import Inference
+        separator.return_value.performance = Inference()
+        with patch.dict('os.environ', {'ROCM_TUNING_FILE': 'local.csv'}):
+            separate(dict(separator='bs_roformer_6s', args={}, bitrate=0, parts=None,
+                          source='input', destination='output'))
+        replay.assert_not_called()
+
     @patch('api.inference.subprocess.Popen')
     def test_child_failure(self, spawn):
         spawn.return_value.wait.return_value = -9

@@ -107,3 +107,9 @@ Worker BS_ROFORMER_COMPILE=transformer now permits only reference precision, att
 ## Audio quality checks (worker compilation a4d546b)
 
 Added bounded residual step, per-channel DC error and reference RMS measurements. Synthetic coverage includes a jump exactly on a spectral chunk boundary. Both final worker suites passed Django checks and migration consistency. hipfinal ran all 48 tests, cpufinal passed 46 with the two live HIP tests skipped. defaulttests already checked the ordinary test mode. Remaining work is to evaluate the full-model projection trials, LowMem parameter variations, verify bscache2 and publish the final tables and controls.
+
+## Tuned FP32 replay (residual checks 63e1e17)
+
+Offline projection table bsproj 10.835 s warm vs 13.637, worst absolute difference 1.25e-6. bsprojrot warm 10.773 and bsprojtrans 8.081 s with pauses. Optional ROCM_TUNING_FILE only for ROCm FP32 DeFormer and BS. No online searches. Native cache identity now includes the loaded solutions. workerreplay used two fresh api.inference children with transformer compile and a table, identical WAV exports and one FP32 cache entry, maximum error 1.11e-6 vs original FP32. Final HIP suite passed 49/49 and CPU 47 with two HIP-only skips. All six CPU, CUDA and ROCm overlay configuration checks passed. bscache2 completed in 16.226 s vs 0.981 s hit. No GPU or container configuration was applied to the live library.
+
+Built a separate private, loopback-only preview from the performance checkout with its own model copies and isolated media, queue and database. Home and model endpoint HTTP 200. Local launcher is ../perfdata/preview, separate from the public tree. Retain the preview for user use. The remaining sproj trial overlaps the preview image build, so cannot establish a controlled speedup. Once the queue drains, end only the benchmark monitors and regenerate numerical tables.

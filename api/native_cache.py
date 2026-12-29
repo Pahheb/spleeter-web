@@ -37,6 +37,10 @@ def identity(source, wave, device, model, options, files):
     # Invalidate on changes to pinned weights, configuration, local adapter,
     # operator backend, precision or the shared execution policy.
     gpu = torch.cuda.get_device_properties(0) if device == 'cuda' else None
+    if gpu and torch.version.hip and torch.cuda.tunable.is_enabled():
+        # Include the actual loaded solutions, even for an external worker
+        # configuration. Never reuse eager results as tuned FP32 predictions.
+        options = dict(options, tuning=sorted(torch.cuda.tunable.get_results()))
     data = dict(source=digest(source), model=model, options=options,
                 decoded=decoded.hexdigest(), shape=pcm.shape, dtype=str(pcm.dtype),
                 dependencies={name: version(name) for name in (

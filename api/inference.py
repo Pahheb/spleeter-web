@@ -75,6 +75,10 @@ def separate(job):
         os.environ['HIP_VISIBLE_DEVICES'] = '-1'
     model = get_separator(job['separator'], job['args'], job['bitrate'], device == 'cpu')
     policy = getattr(model, 'performance', None)
+    tuning = os.getenv('ROCM_TUNING_FILE')
+    if device == 'rocm' and tuning and policy and policy.precision == 'fp32':
+        from .tuning import replay_tuning
+        replay_tuning(tuning)
     logging.warning('Separating model=%s requested=%s backend=%s precision=%s attention=%s rotary=%s',
                     job['separator'], choice, device, policy.precision.upper() if policy else 'FP32',
                     policy.attention if policy else 'default', policy.rotary if policy else 'default')
