@@ -174,6 +174,11 @@ class BSRoformerSeparator:
         checkpoint = torch.load(self.model_path, map_location='cpu', weights_only=True)
         model.load_state_dict(checkpoint)
         model.to(self.device).eval()
+        if self.performance.rotary == 'complex':
+            from .bs_roformer.bs_roformer import Attention
+            for module in model.modules():
+                if isinstance(module, Attention):
+                    module.complex_rotary = True
         
         return model
     

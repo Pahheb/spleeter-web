@@ -60,6 +60,21 @@ class PerformanceTests(TestCase):
             subset = {name: native[name] for name in separator._groups()['other']}
             self.assertEqual(separator._get_output_stems(subset, {'other': True}), {'other': expected})
 
+    def test_interleaved_rotation(self):
+        import torch
+        from rotary_embedding_torch import RotaryEmbedding
+        from .separators.rotary import rotate_bs
+        embedding = RotaryEmbedding(dim=64)
+        with torch.inference_mode():
+            for n in (62, 1101, 62):
+                x = torch.randn(1, n, 3, 4, 64)
+                q, k, _ = x.permute(2, 0, 3, 1, 4)
+                for dtype in (torch.float32, torch.float16, torch.bfloat16):
+                    q1, k1 = q.to(dtype), k.to(dtype)
+                    expected = [embedding.rotate_queries_or_keys(t.float()).to(dtype) for t in (q1, k1)]
+                    for a, b in zip(rotate_bs(embedding, q1, k1), expected):
+                        torch.testing.assert_close(a, b)
+
     def test_quality(self):
         import numpy as np
         from .quality import compare

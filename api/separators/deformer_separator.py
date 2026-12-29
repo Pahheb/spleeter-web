@@ -235,6 +235,9 @@ class DeformerSeparator:
         # For GPU BF16 keep the original upstream body context intact.
         if self.performance.precision != 'bf16' or self.device == 'cpu':
             model._body_autocast = lambda x: self.performance.autocast(x.device.type)
+        if self.performance.rotary == 'complex':
+            from .rotary import configure_deformer
+            configure_deformer(model)
         # Bound independent activation rows, never trim the four-second context.
         default = 2 ** 22 if self.device == 'cuda' and torch.version.hip else MAX_ELEMENTS
         self.slice_elements = int(os.getenv('DEFORMER_SLICE_ELEMENTS') or default)

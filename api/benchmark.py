@@ -35,6 +35,7 @@ def main():
     from .performance import ATTENTION, PRECISIONS
     parser.add_argument('--attention', choices=ATTENTION)
     parser.add_argument('--precision', choices=PRECISIONS)
+    parser.add_argument('--rotary', choices=('reference', 'complex'))
     parser.add_argument('--stems', nargs='+', help='Decode a subset of native names for a static mix')
     parser.add_argument('--batch-size', type=int)
     parser.add_argument('--slice-elements', type=int)
@@ -58,9 +59,11 @@ def main():
             if family != 'DEFORMER':
                 parser.error('DeFormer tuning requires a DeFormer model')
             os.environ['DEFORMER_' + key] = str(value)
-    if args.precision or args.attention:
+    if args.precision or args.attention or args.rotary:
         if family != 'DEFORMER' and args.model != 'bs_roformer_6s':
             parser.error('Precision and attention settings require DeFormer or BS-RoFormer')
+        if args.rotary:
+            os.environ[family + '_ROTARY'] = args.rotary
         if args.precision:
             os.environ[family + '_PRECISION'] = args.precision
         if args.attention:
@@ -109,7 +112,7 @@ def main():
     separator = get_separator(model_id, options, 0, not gpu)
     mode = getattr(separator, 'performance', None)
     if mode:
-        options.update(attention=mode.attention)
+        options.update(attention=mode.attention, rotary=mode.rotary)
     start = clock()
     model = separator.load() if model_id == 'deformer' else separator.get_model()
     loaded = clock()

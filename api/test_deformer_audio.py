@@ -73,6 +73,8 @@ class AudioTests(TestCase):
             self.assertEqual(model.n_slots, 12)
             reference = adapter.infer(engine, signal, 44100)
             self.assertEqual(len(reference), 12)
+            from .separators.rotary import configure_deformer
+            configure_deformer(model)
             adapter.rows, adapter.mlp_tokens = 3, 4096
             if lowmem:
                 model.slots_per_decode = 2

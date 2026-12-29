@@ -20,11 +20,15 @@ def positive(key, default):
 class Inference:
     precision: str = 'fp32'
     attention: str = 'reference'
+    rotary: str = 'reference'
 
     @classmethod
     def read(cls, family):
         mode = cls(os.getenv(family + '_PRECISION') or 'fp32',
-                   os.getenv(family + '_ATTENTION') or 'reference')
+                   os.getenv(family + '_ATTENTION') or 'reference',
+                   os.getenv(family + '_ROTARY') or 'reference')
+        if mode.rotary not in ('reference', 'complex'):
+            raise ValueError(f'Invalid {family} rotary implementation')
         if mode.precision not in PRECISIONS or mode.attention not in ATTENTION:
             raise ValueError(f'Invalid {family} precision or attention backend: {mode}')
         return mode

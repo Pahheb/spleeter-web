@@ -112,7 +112,10 @@ class Attention(Module):
 
         q, k, v = rearrange(self.to_qkv(x), 'b n (qkv h d) -> qkv b h n d', qkv=3, h=self.heads)
 
-        if exists(self.rotary_embed):
+        if exists(self.rotary_embed) and getattr(self, 'complex_rotary', False):
+            from ..rotary import rotate_bs
+            q, k = rotate_bs(self.rotary_embed, q, k)
+        elif exists(self.rotary_embed):
             # Build positions in FP32. BF16 rounds adjacent indices above 256
             # to the same value in the rotary embedding library.
             q = self.rotary_embed.rotate_queries_or_keys(q.float()).to(q.dtype)
