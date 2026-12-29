@@ -10,6 +10,7 @@ from pathlib import Path
 
 import requests
 
+from api import native_cache
 from api.stems import NATIVE, groups
 from api.performance import Inference, positive
 from api.util import output_format_to_ext
@@ -219,7 +220,22 @@ class DeformerSeparator:
             mapping = {'mix': names}
         required = tuple(name for group in mapping.values() for name in group)
         selected = required if parts is not None and os.getenv('SELECTIVE_DECODING', '1') == '1' else NATIVE
-        sources = self.infer(self.load(), wave, rate, selected)
+        if native_cache.enabled(self.performance):
+            from deformer import inference
+            from deformer.model import deformer
+            files = [__file__, inference.__file__, deformer.__file__, checkpoint(self.args['checkpoint'])]
+            if self.zfturbo:
+                from deformer_zfturbo import lowmem
+                files.append(lowmem.__file__)
+            config = dict(checkpoint=self.args['checkpoint'], rate=rate, overlap=self.args['overlap'],
+                          batch=self.batch, low=self.low, zfturbo=self.zfturbo, policy=vars(self.performance),
+                          settings={key: os.getenv(key) for key in ('DEFORMER_SLICE_ELEMENTS',
+                                    'DEFORMER_SLOTS_PER_DECODE', 'DEFORMER_ATTENTION_ROWS', 'DEFORMER_MLP_ROWS')})
+            key = native_cache.identity(source, self.device, 'deformer', config, files)
+            values = native_cache.cached(key, NATIVE, wave.size(-1), lambda: self.infer(self.load(), wave, rate))
+            sources = {name: torch.as_tensor(value) for name, value in values.items()}
+        else:
+            sources = self.infer(self.load(), wave, rate, selected)
         # One gain for the whole export, only when a bounded codec would clip.
         peak = 0.0
         for names in mapping.values():

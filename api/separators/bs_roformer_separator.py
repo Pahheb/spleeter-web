@@ -12,6 +12,7 @@ from omegaconf import OmegaConf
 from spleeter.audio.adapter import AudioAdapter
 from tqdm import tqdm
 
+from api import native_cache
 from api.models import OutputFormat
 from api.performance import Inference
 from api.util import output_format_to_ext, is_output_format_lossy
@@ -135,8 +136,8 @@ class BSRoformerSeparator:
         # Config will be loaded lazily in get_model after download
         self.config = None
         
-    def get_model(self):
-        """Load BS-RoFormer model from checkpoint."""
+    def _prepare(self):
+        """Resolve checkpoint paths and config without constructing the network."""
         # Download model if not present
         if self.model_path == DEFAULT_MODEL_PATH and not self.model_path.exists():
             old = DEFAULT_MODEL_DIR / 'BS-Rofo-SW-Fixed.ckpt'
@@ -150,6 +151,9 @@ class BSRoformerSeparator:
         if self.config is None:
             self.config = load_config(self.config_path)
         
+    def get_model(self):
+        """Load BS-RoFormer model from checkpoint."""
+        self._prepare()
         # Convert config to dict and handle tuple conversion
         model_config = OmegaConf.to_container(self.config.model, resolve=True)
         
@@ -325,6 +329,19 @@ class BSRoformerSeparator:
                 output[key] = result
         return output
 
+    def _sources(self, input_path, names=None):
+        waveform, _ = self.audio_adapter.load(str(input_path), sample_rate=self.sample_rate)
+        mix = waveform.T
+        if not native_cache.enabled(self.performance):
+            return self.demix(mix, self.get_model(), names)
+        self._prepare()
+        folder = Path(__file__).parent / 'bs_roformer'
+        files = [__file__, folder / 'attend.py', folder / 'bs_roformer.py', self.model_path, self.config_path]
+        config = dict(rate=self.sample_rate, policy=vars(self.performance),
+                      accumulation=os.getenv('BS_ROFORMER_ACCUMULATION_DEVICE'))
+        key = native_cache.identity(input_path, self.device, 'bs_roformer', config, files)
+        return native_cache.cached(key, self.STEM_NAMES, mix.shape[-1], lambda: self.demix(mix, self.get_model()))
+
     def create_static_mix(self, parts: Dict[str, bool], input_path: str, output_path: Path):
         """
         Create a static mix by performing source separation and combining selected stems.
@@ -334,22 +351,12 @@ class BSRoformerSeparator:
         :param output_path: Path to output file
         """
         input_path = Path(input_path)
-        model = self.get_model()
-        
-        # Load audio
-        waveform, _ = self.audio_adapter.load(str(input_path), sample_rate=self.sample_rate)
-        
-        # Convert to (channels, samples) format for model
-        # AudioAdapter returns (samples, channels)
-        mix = waveform.T
-        
         groups = self._groups()
         selected = [name for key in parts if parts[key] and key in groups for name in groups[key]]
         names = selected if os.getenv('SELECTIVE_DECODING', '1') == '1' else None
-        sources = self.demix(mix, model, names)
+        sources = self._sources(input_path, names)
         output_sources = self._get_output_stems(sources, parts)
 
-        del model
         if self.device == 'cuda':
             torch.cuda.empty_cache()
 
@@ -379,22 +386,12 @@ class BSRoformerSeparator:
         input_path = Path(input_path)
         output_path = Path(output_path)
         
-        model = self.get_model()
-        
-        # Load audio
-        waveform, _ = self.audio_adapter.load(str(input_path), sample_rate=self.sample_rate)
-        
-        # Convert to (channels, samples) format for model
-        mix = waveform.T
-        
-        # Separate into 6 stems
-        sources_6 = self.demix(mix, model)
+        sources_6 = self._sources(input_path)
         
         # Get output stems based on stem_mode
         output_sources = self._get_output_stems(sources_6)
         
         # Free GPU memory
-        del model
         if self.device == 'cuda':
             torch.cuda.empty_cache()
         

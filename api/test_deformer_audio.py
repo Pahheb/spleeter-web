@@ -76,6 +76,31 @@ class AudioTests(TestCase):
             for name in names:
                 torch.testing.assert_close(subset[name], reference[name], rtol=2e-5, atol=2e-6)
 
+    def test_cache_across_modes_and_formats(self):
+        import soundfile
+        import torch
+        signal = torch.arange(64, dtype=torch.float32).reshape(2, 32) / 1000
+        values = {key: signal for key in stems.NATIVE}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'NATIVE_CACHE_DIR': tmp}):
+            root = Path(tmp)
+            source = root / 'source.wav'
+            soundfile.write(source, signal.T.numpy(), 44100)
+            opts = dict(checkpoint='s', mode=12, overlap=0.5)
+            first = DeformerSeparator(opts, 'cpu', 0)
+            second = DeformerSeparator(dict(opts, mode=6), 'cpu', 1)
+            with patch('api.separators.deformer_separator.checkpoint', return_value=source), \
+                    patch.object(DeformerSeparator, 'load') as load, \
+                    patch.object(DeformerSeparator, 'infer', return_value=values):
+                first.separate_into_parts(source, root)
+                parts = {k: k == 'guitar' for k in stems.groups(6)}
+                second.create_static_mix(parts, source, root / 'guitar.flac')
+                load.assert_called_once()
+                audio, _ = soundfile.read(root / 'guitar.flac', dtype='float32')
+                torch.testing.assert_close(torch.from_numpy(audio.T), signal * 2, atol=2e-7, rtol=0)
+                second.args['overlap'] = .25
+                second.create_static_mix(parts, source, root / 'second.flac')
+                self.assertEqual(load.call_count, 2)
+
     def test_codec_and_mix(self):
         import soundfile
         import torch
