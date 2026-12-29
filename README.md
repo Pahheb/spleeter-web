@@ -10,6 +10,7 @@ The app uses [Django](https://www.djangoproject.com/) for the backend API and [R
 - [Spleeter](https://github.com/deezer/spleeter) (`4stems-model` and `5stems-model`)
 - [Demucs v3 and v4](https://github.com/facebookresearch/demucs)
 - [BS-RoFormer](https://github.com/lucidrains/BS-RoFormer)
+- [Optional Meta DeFormer](docs/deformer.md) with 4, 6 or 12 stems. The external package and weights are CC BY-NC 4.0 for noncommercial use.
 
 **Retired models**:
 
