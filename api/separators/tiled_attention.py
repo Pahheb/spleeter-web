@@ -7,6 +7,8 @@ use the explicitly requested mixed precision.
 import torch
 import triton
 import triton.language as tl
+from triton.compiler.errors import CompilationError
+from triton.runtime.errors import OutOfResources
 
 
 @triton.jit
@@ -39,14 +41,25 @@ def _dense_attention(Q, K, V, Out, N: tl.constexpr, H: tl.constexpr,
     tl.store(Out + offset, values / denominator[:, None], rows[:, None] < N)
 
 
-def dense_attention(q, k, v):
+def dense_attention(q, k, v, tile=(64, 32, 4)):
+    # The standalone profiler also calls this entry point directly.
+    if not (q.is_cuda and torch.version.hip and q.device == k.device == v.device
+            and q.ndim == 4 and q.shape == k.shape == v.shape and q.shape[-1] == 64
+            and q.dtype == k.dtype == v.dtype and q.stride() == k.stride()
+            and q.stride(-1) == v.stride(-1) == 1 and q.numel() > 0):
+        raise ValueError('Expected matching HIP self-attention tensors with 64 channels')
+    rows, cols, warps = tile
     batch, heads, length, _ = q.shape
     out = torch.empty_like(q)
     # The supported layouts are dense across Q/K. V may share a packed QKV projection.
     if out.stride() != q.stride():
         raise ValueError('Non-dense Q layout')
-    with torch.cuda.device(q.device):
-        _dense_attention[(triton.cdiv(length, 64), batch * heads)](
-            q, k, v, out, length, heads, *q.stride()[:3], *v.stride()[:3],
-            64, 32, num_stages=1, num_warps=4)
+    try:
+        with torch.cuda.device(q.device):
+            _dense_attention[(triton.cdiv(length, rows), batch * heads)](
+                q, k, v, out, length, heads, *q.stride()[:3], *v.stride()[:3],
+                rows, cols, num_stages=1, num_warps=warps)
+    except (CompilationError, OutOfResources) as exc:
+        # A compiler rejection is safe to retry. Never retry a device fault.
+        raise ValueError('Triton rejected this attention kernel') from exc
     return out

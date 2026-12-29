@@ -5,7 +5,7 @@ import logging
 import os
 
 LOG = logging.getLogger(__name__)
-ATTENTION = ('reference', 'auto', 'math', 'flash', 'efficient', 'aotriton', 'ck', 'tiled')
+ATTENTION = ('reference', 'auto', 'native', 'math', 'flash', 'efficient', 'aotriton', 'ck', 'tiled')
 PRECISIONS = ('fp32', 'bf16', 'fp16')
 
 
@@ -47,16 +47,18 @@ class Inference:
         hip = device == 'cuda' and torch.version.hip
         name = self.attention
         if name == 'reference':
-            name = 'math' if hip else 'auto'
+            name = 'math' if hip else 'native'
         LOG.info('Body precision=%s SDPA policy=%s', self.precision, name)
-        if name == 'tiled':
+        adaptive = name == 'auto' and hip and self.precision != 'fp32'
+        if adaptive or name == 'tiled':
             if not hip or self.precision == 'fp32':
                 raise ValueError('Tiled attention requires a mixed-precision ROCm worker')
             from .separators.attention_policy import TiledAttention
-            policy = TiledAttention()
-            with sdpa_kernel(SDPBackend.MATH), policy:
+            policy = TiledAttention(adaptive=adaptive)
+            dispatch = nullcontext() if adaptive else sdpa_kernel(SDPBackend.MATH)
+            with dispatch, policy:
                 yield
-            LOG.warning('Tiled SDPA calls=%d math fallbacks=%d', policy.calls, policy.fallbacks)
+            LOG.warning('Tiled SDPA calls=%d native calls=%d', policy.calls, policy.fallbacks)
             return
         previous = None
         if name in ('ck', 'aotriton'):
@@ -72,7 +74,7 @@ class Inference:
         choices = {'math': SDPBackend.MATH, 'flash': SDPBackend.FLASH_ATTENTION,
                    'efficient': SDPBackend.EFFICIENT_ATTENTION}
         try:
-            with sdpa_kernel(choices[name]) if name != 'auto' else nullcontext():
+            with sdpa_kernel(choices[name]) if name in choices else nullcontext():
                 yield
         finally:
             if previous is not None:

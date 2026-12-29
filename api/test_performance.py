@@ -136,6 +136,30 @@ class PerformanceTests(TestCase):
                     self.assertEqual(actual.dtype, dtype)
                     torch.testing.assert_close(actual, reference, rtol=.01, atol=.008 if dtype == torch.bfloat16 else .001)
 
+    @skipUnless(os.getenv('TILED_HIP_TESTS') == '1', 'requires ROCm with Triton')
+    def test_adaptive_dispatch_falls_back_once(self):
+        from unittest.mock import patch
+        import torch
+        from .separators.attention_policy import TiledAttention
+        q = torch.randn(1, 2, 62, 64, device='cuda', dtype=torch.float16)
+        call = torch.nn.functional.scaled_dot_product_attention
+        with torch.inference_mode(), torch.autocast('cuda', torch.float16):
+            expected = call(q, q, q)
+            with patch('torch.backends.cuda.can_use_flash_attention', return_value=True) as probe:
+                with TiledAttention(adaptive=True) as native:
+                    for _ in range(2):
+                        torch.testing.assert_close(call(q, q, q), expected)
+                probe.assert_called_once()
+                self.assertEqual(native.fallbacks, 2)
+            with patch.object(TiledAttention, 'prefer_native', return_value=False), patch(
+                    'api.separators.tiled_attention.dense_attention', side_effect=ValueError) as rejected:
+                with TiledAttention(adaptive=True) as policy:
+                    for _ in range(2):
+                        torch.testing.assert_close(call(q, q, q), expected)
+                rejected.assert_called_once()
+                self.assertTrue(policy.disabled)
+                self.assertEqual(policy.fallbacks, 2)
+
     def test_profile(self):
         import torch
         from .profiling import profile_window

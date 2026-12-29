@@ -23,7 +23,7 @@ def layouts(log):
 
 
 def context(name):
-    if name == 'auto':
+    if name == 'auto' or name.startswith('tile-'):
         return nullcontext()
     if name in ('aotriton', 'ck'):
         if name == 'ck' and not torch.backends.cuda.is_ck_sdpa_available():
@@ -32,6 +32,16 @@ def context(name):
     return sdpa_kernel({'math': SDPBackend.MATH, 'efficient': SDPBackend.EFFICIENT_ATTENTION,
                         'aotriton': SDPBackend.FLASH_ATTENTION, 'ck': SDPBackend.FLASH_ATTENTION,
                         'flash': SDPBackend.FLASH_ATTENTION}[name])
+
+
+def attention(mode, inputs):
+    if mode.startswith('tile-'):
+        from api.separators.tiled_attention import dense_attention
+        tile = tuple(map(int, mode.split('-')[1:]))
+        if tile not in ((32, 32, 4), (64, 32, 4), (64, 64, 4), (128, 32, 8)):
+            raise ValueError('Unknown tile, use tile-64-32-4 for the worker shape')
+        return dense_attention(*inputs, tile=tile)
+    return F.scaled_dot_product_attention(*inputs)
 
 
 def probe(layout, dtype, device, modes, profile):
@@ -49,17 +59,17 @@ def probe(layout, dtype, device, modes, profile):
         result = dict(shape=list(tensors[0].shape), dtype=str(dtype), mode=mode)
         try:
             with context(mode):
-                output = F.scaled_dot_product_attention(*tensors)
+                output = attention(mode, tensors)
                 barrier()
                 if profile:
                     with torch.profiler.profile() as prof:
-                        F.scaled_dot_product_attention(*tensors)
+                        attention(mode, tensors)
                         barrier()
                     result['kernels'] = kernel_names(prof)
                 times = []
                 for _ in range(3):
                     start = barrier()
-                    F.scaled_dot_product_attention(*tensors)
+                    attention(mode, tensors)
                     times.append(1000 * (barrier() - start))
                 result.update(ms=median(times), max_error=(output - ref).abs().max().item())
         except (RuntimeError, ValueError, NotImplementedError) as exc:
@@ -75,6 +85,7 @@ if __name__ == '__main__':
     parser.add_argument('--device', choices=('cpu', 'cuda'), default='cuda')
     parser.add_argument('--modes', nargs='+', default=['math', 'auto', 'efficient', 'aotriton', 'ck'])
     parser.add_argument('--types', nargs='+', default=['float32', 'bfloat16', 'float16'])
+    parser.add_argument('--first-layout', action='store_true')
     parser.add_argument('--external-profiler', action='store_true')
     args = parser.parse_args()
     torch.manual_seed(0)
@@ -83,3 +94,5 @@ if __name__ == '__main__':
             for layout in layouts(log):
                 for name in args.types:
                     probe(layout, getattr(torch, name), args.device, args.modes, not args.external_profiler)
+                if args.first_layout:
+                    break

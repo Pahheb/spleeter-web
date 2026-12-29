@@ -8,10 +8,23 @@ LOG = logging.getLogger(__name__)
 
 
 class TiledAttention(TorchFunctionMode):
-    def __init__(self):
+    def __init__(self, adaptive=False):
         super().__init__()
+        self.adaptive = adaptive
+        self.native = {}
         self.disabled = False
         self.calls = self.fallbacks = 0
+
+    def prefer_native(self, q, k, v):
+        if not self.adaptive:
+            return False
+        key = (q.device, v.dtype, q.shape, q.stride(), v.stride())
+        if key not in self.native:
+            cuda = torch.backends.cuda
+            params = cuda.SDPAParams(q, k, v, None, 0., False, False)
+            self.native[key] = (cuda.can_use_flash_attention(params) or
+                                cuda.can_use_efficient_attention(params))
+        return self.native[key]
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
@@ -28,7 +41,7 @@ class TiledAttention(TorchFunctionMode):
                 # Meta promotes Q/K while computing norms and rotary embeddings.
                 # Match the casts at the autocast SDPA boundary.
                 q, k = q.to(v.dtype), k.to(v.dtype)
-                if q.stride() == k.stride():
+                if q.stride() == k.stride() and not self.prefer_native(q, k, v):
                     try:
                         from .tiled_attention import dense_attention
                         out = dense_attention(q, k, v)
