@@ -1,4 +1,6 @@
 import { DeformerOptions, defaultDeformer } from '../../../models/MusicParts';
+import { partsFor } from '../../../models/PartId';
+import { StemBadge } from '../../Badges';
 import * as React from 'react';
 import { Col, Form, OverlayTrigger, ToggleButton, ToggleButtonGroup, Tooltip } from 'react-bootstrap';
 import { QuestionCircle } from 'react-bootstrap-icons';
@@ -25,6 +27,7 @@ interface Props {
 
 interface State {
   enabled: boolean;
+  zfturbo: boolean;
   options: DeformerOptions;
   /**
    * Selected separation model.
@@ -52,6 +55,7 @@ class SeparatorFormGroup extends React.Component<Props, State> {
     super(props);
     this.state = {
       enabled: false,
+      zfturbo: false,
       options: defaultDeformer,
       selectedModel: DEFAULT_MODEL,
       selectedModelFamily: DEFAULT_MODEL_FAMILY,
@@ -67,7 +71,7 @@ class SeparatorFormGroup extends React.Component<Props, State> {
       .then(r => r.json())
       .then(data => {
         if (!this.controller.signal.aborted) {
-          this.setState({ enabled: Boolean(data.deformer) });
+          this.setState({ enabled: Boolean(data.deformer), zfturbo: Boolean(data.zfturbo) });
         }
       })
       .catch(() => undefined);
@@ -299,6 +303,31 @@ class SeparatorFormGroup extends React.Component<Props, State> {
                 </ToggleButton>
               ))}
             </ToggleButtonGroup>
+            <div className="mt-2" aria-live="polite" aria-label="Output stems">
+              {partsFor('deformer', this.state.options.mode).map(part => (
+                <StemBadge key={part} part={part} className="mr-1" />
+              ))}
+              {this.state.options.mode !== 12 && (
+                <small className="form-text text-muted">
+                  {this.state.options.mode === 6 && 'Guitar combines acoustic and electric guitar. '}
+                  Other combines the remaining instruments.
+                </small>
+              )}
+            </div>
+            {this.state.zfturbo && (
+              <div className="mt-2">
+                <Form.Check
+                  id="deformer-lowmem"
+                  type="switch"
+                  label="Low memory (ZFTurbo)"
+                  checked={Boolean(this.state.options.lowmem)}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    this.changeOptions({ ...this.state.options, lowmem: e.target.checked })
+                  }
+                />
+                <small className="form-text text-muted">Decodes one stem at a time in FP32. May be slower.</small>
+              </div>
+            )}
             <small className="form-text text-muted">
               Meta DeFormer ·{' '}
               <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener noreferrer">

@@ -17,7 +17,7 @@ MODES = {4: BASE, 6: LEGACY, 12: NATIVE}
 
 
 def deformer_args(args, default_overlap=0.5):
-    if not isinstance(args, dict) or set(args) - {'checkpoint', 'mode', 'overlap'}:
+    if not isinstance(args, dict) or set(args) - {'checkpoint', 'mode', 'overlap', 'lowmem'}:
         raise ValueError('Expected checkpoint, mode and optionally overlap.')
     checkpoint = args.get('checkpoint')
     mode = args.get('mode')
@@ -27,7 +27,12 @@ def deformer_args(args, default_overlap=0.5):
     if type(overlap) not in (int, float) or not 0 <= overlap <= 0.95 or not math.isfinite(overlap):
         raise ValueError('Overlap must be between 0 and 0.95.')
     # Deterministic field order matters for the existing PickledObjectField index.
-    return dict(checkpoint=checkpoint, mode=mode, overlap=float(overlap) or 0.0)
+    result = dict(checkpoint=checkpoint, mode=mode, overlap=float(overlap) or 0.0)
+    if type(args.get('lowmem', False)) is not bool:
+        raise ValueError('lowmem must be true or false.')
+    if args.get('lowmem'):
+        result['lowmem'] = True
+    return result
 
 
 def available(separator, args):
@@ -56,10 +61,11 @@ def selection(parts, allowed):
 
 
 def suffix(args):
-    return f"deformer,{args['checkpoint']},{args['mode']}s,overlap {args['overlap']}"
+    variant = ',lowmem' if args.get('lowmem') else ''
+    return f"deformer,{args['checkpoint']},{args['mode']}s,overlap {args['overlap']}{variant}"
 
 
 def extra_info(mix):
     args = mix.separator_args
     return [mix.get_bitrate_display(), f"DeFormer {args['checkpoint'].upper()}",
-            f"{args['mode']} stems", f"Overlap {args['overlap']}"]
+            f"{args['mode']} stems", f"Overlap {args['overlap']}"] + (['ZFTurbo LowMem'] if args.get('lowmem') else [])

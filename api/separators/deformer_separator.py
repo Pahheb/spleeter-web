@@ -97,6 +97,19 @@ def combine(sources, names):
     return out
 
 
+def lowmem_model(model, device):
+    """Reuse the official weights and overlap-add, swapping only the forward pass."""
+    try:
+        from deformer_zfturbo.lowmem import DeFormerLowMem
+    except ImportError as exc:
+        raise RuntimeError('Rebuild the separation worker with DEFORMER_ZFTURBO=1.') from exc
+    # Math SDPA on HIP materializes the attention matrix. Keep its row batch
+    # small even when the checkpoint has many attention heads.
+    variant = DeFormerLowMem(model.cfg, slots_per_decode=1, attention_chunk_rows=4)
+    variant.load_state_dict(model.state_dict(), strict=True, assign=True)
+    return variant.to(device).eval()
+
+
 class DeformerSeparator:
     def __init__(self, args, device, bitrate):
         self.args = args
@@ -105,6 +118,9 @@ class DeformerSeparator:
         self.batch = int(os.getenv('DEFORMER_BATCH_SIZE', '1'))
         if self.batch < 1:
             raise ValueError('DEFORMER_BATCH_SIZE must be positive')
+        self.zfturbo = args.get('lowmem', False)
+        if self.zfturbo:
+            self.batch = 1
         self.low = os.getenv('DEFORMER_LOW_MEMORY', 'auto')
         if self.low not in ('auto', '0', '1'):
             raise ValueError('DEFORMER_LOW_MEMORY must be auto, 0 or 1')
@@ -117,6 +133,8 @@ class DeformerSeparator:
         if (tuple(model.cfg.sources) != NATIVE or model.cfg.sample_rate != 44100
                 or model.cfg.segment_samples != 176400 or model.cfg.audio_channels != 2):
             raise ValueError('Unexpected DeFormer model configuration')
+        if self.zfturbo:
+            model = lowmem_model(model, self.device)
         # This pinned revision enters a nested BF16 context for both HIP and
         # CUDA. Override only this job's instance, never global autocast state.
         if not callable(getattr(model, '_body_autocast', None)):
@@ -127,15 +145,18 @@ class DeformerSeparator:
         self.slice_elements = int(os.getenv('DEFORMER_SLICE_ELEMENTS') or default)
         if self.slice_elements < 1:
             raise ValueError('DEFORMER_SLICE_ELEMENTS must be positive')
-        LOG.warning('DeFormer %s, FP32 batch=%d overlap=%s slice_elements=%s', self.args['checkpoint'],
-                    self.batch, self.args['overlap'], self.slice_elements if self.low != '0' else 'off')
+        strategy = 'ZFTurbo DeFormerLowMem' if self.zfturbo else 'Meta'
+        LOG.warning('DeFormer %s, %s FP32 batch=%d overlap=%s slice_elements=%s', self.args['checkpoint'],
+                    strategy, self.batch, self.args['overlap'],
+                    self.slice_elements if self.low != '0' and not self.zfturbo else 'off')
         return Separator(model, batch_size=self.batch, overlap=self.args['overlap'])
 
     def infer(self, model, wave, rate):
         import torch
         from deformer.low_memory import low_memory
         from torch.nn.attention import SDPBackend, sdpa_kernel
-        slices = low_memory(model.model, self.slice_elements) if self.low != '0' else nullcontext()
+        sliced = self.low != '0' and not self.zfturbo
+        slices = low_memory(model.model, self.slice_elements) if sliced else nullcontext()
         math = self.device == 'cuda' and torch.version.hip
         attention = sdpa_kernel(SDPBackend.MATH) if math else nullcontext()
         with torch.inference_mode(), slices, attention:

@@ -105,6 +105,23 @@ class MixTests(TestCase):
         self.assertEqual(parsed['parts'], ['ac_guitar', 'sfx'])
         self.assertEqual(parsed['separator_args']['mode'], 12)
 
+    @override_settings(DEFORMER_ZFTURBO=True)
+    def test_lowmem_selection(self):
+        args = dict(checkpoint='s', mode=6)
+        self.assertTrue(self.client.get('/api/models/').json()['zfturbo'])
+        self.submit('dynamic', separator_args=args)
+        self.submit('dynamic', 400, separator_args=dict(args, lowmem=False))
+        self.submit('dynamic', 400, separator_args=dict(args, lowmem='true'))
+        args.update(lowmem=True)
+        for kind, options in [('dynamic', {}), ('static', dict(parts=['vocals']))]:
+            result = self.submit(kind, separator_args=args, **options)
+            self.submit(kind, 400, separator_args=args, **options)
+            recovered = recovery.parse_mix_suffix('WAV,' + stems.suffix(result['separator_args']))
+            self.assertEqual(recovered['separator_args'], dict(args, overlap=0.5))
+        with override_settings(DEFORMER_ZFTURBO=False):
+            self.assertFalse(self.client.get('/api/models/').json()['zfturbo'])
+            self.submit('dynamic', 400, separator_args=dict(args, mode=4))
+
     def test_variants(self):
         for checkpoint in stems.CHECKPOINTS:
             for mode in stems.MODES:

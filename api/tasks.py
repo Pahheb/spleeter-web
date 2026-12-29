@@ -40,6 +40,8 @@ def get_separator(separator: str, separator_args: Dict, bitrate: int,
         from .separators.deformer_separator import DeformerSeparator
         if not settings.DEFORMER_ENABLED:
             raise ValueError('DeFormer is disabled on this worker')
+        if separator_args.get('lowmem') and not settings.DEFORMER_ZFTURBO:
+            raise ValueError('ZFTurbo DeFormerLowMem is disabled on this worker')
         return DeformerSeparator(stems.deformer_args(separator_args),
                                  'cpu' if cpu_separation else 'cuda', bitrate)
     if separator in LEGACY_SEPARATORS:
