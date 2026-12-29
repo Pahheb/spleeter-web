@@ -5,7 +5,8 @@ Expose Meta DeFormer's twelve instruments without multiplying the number of entr
 ## Changes
 
 * Add an opt-in, revision-pinned inference adapter, locked atomic downloads and verified offline reuse of all four official checkpoints.
-* Select checkpoint and 4, 6 or 12 outputs separately. Preview instrument badges for each mode. Group in FP32 before encoding, preserving relative stem levels. Use Meta's fixed four-second window and CPU overlap-add.
+* Select a checkpoint and one of three variants in either creation form. The variants are **4-stem**, **6-stem (guitar + piano)** or **12-stem (all)**. Static mixes retain their instrument checkboxes. Saved mixes display the checkpoint and variant with an optional LowMem suffix. The model tooltip shows the file format.
+* Group in FP32 before encoding, preserving relative stem levels. Use Meta's fixed four-second window and CPU overlap-add.
 * Keep legacy fields and URLs. Migration 0014 adds a canonical static selection, child file rows and separate static uniqueness indexes. Support recovery, cancellation, individual files and a streaming ZIP.
 * Offer a per-job ZFTurbo LowMem switch with `DEFORMER_ZFTURBO=1`. The build verifies the pinned CC BY-NC adapter, license and notice. No training package is needed.
 * Load native stems selectively and render DeFormer custom exports with local FFmpeg. Preserve floating-point peaks on WAV exports. Older models retain browser export.
