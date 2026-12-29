@@ -2,12 +2,86 @@
 
 Read [DeFormer's noncommercial terms](deformer.md) before installing its worker. See [AMD setup](rocm.md) for driver and operator checks. This is a self-hosted application. Keep it on a trusted network. The preview below binds only loopback.
 
-## Separate preview
+## Use the original media folder
 
-Run these commands from the integration checkout. The script has no host driver installer. Its `init` command creates a new media directory and a private copy of the Nginx templates outside the checkout. The separate project owns its own SQLite, Redis, worker state, model cache and assets. Choose a new project if the default is already in use.
+Use this route if the enhanced UI should list your existing tracks and write new uploads and separations alongside them. The original installation uses both media files and a SQLite index. A different Compose project with an empty index will look empty even if the files exist.
+
+The commands below assume two trusted, local Compose projects. `spleeter-web` contains the main library. `integration` is an optional additional library created from the combined version. Omit `SPL_EXTRA_PROJECT` if you have no additional library. Keep the parked source containers for mount discovery and rollback. Run these commands in **Bash** from the integration checkout. The sample uses a Radeon 780M and HTTP on loopback. Change the GPU and ports for a different host. To use the standard Meta path only, omit `DEFORMER_ZFTURBO`. For CPU use `cpu` in place of `rocm` and `SEPARATION_DEVICE=cpu`.
+
+### Build and check without switching
 
 ```bash
-export SPL_PROJECT=spleeter-preview
+set -euo pipefail
+export SPL_SOURCE_PROJECT=spleeter-web SPL_EXTRA_PROJECT=integration
+export SPL_PROJECT=spleeter-library SPL_DATA_DIR="$HOME/.local/share/spleeter-library"
+export ROCM_RENDER_DEVICE=/dev/dri/renderD128 ROCM_ARCH=gfx1103 SEPARATION_DEVICE=auto
+export DEFORMER_ZFTURBO=1 LOCAL_TAG="local-$(git rev-parse --short HEAD)"
+export NGINX_PORT=127.0.0.1:80 NGINX_PORT_SSL=127.0.0.1:443
+scripts/library rocm build
+scripts/library rocm check
+```
+
+If the local images are already built for these settings, skip `build`. The check discovers the original API container's media bind and SQLite volume. It mounts both libraries read-only without networking, migrates a temporary copy of the original database and imports the second project's application records. It verifies references to files, rejects collisions and pending jobs, and exercises the track listing API. The second library must already use the current schema. Nothing is imported into a running service. Use only your own trusted databases, since legacy model arguments use Python pickle.
+
+### Back up and switch
+
+Drain both queues, block new writes, and check the counts from `check`. Keep independent backups of both databases, media and configuration. The following commands assume the standard services, their original `always` restart policy except for frontend, and a Btrfs filesystem supporting reflinks. Review `docker ps -a` first. The backup shown protects the original media from later changes to the shared folder on this disk. An idle legacy worker may take the full 60 seconds to stop. Use a separate verified backup on filesystems without reflinks.
+
+```bash
+park_project() {
+    local project=$1
+    local -a ids
+    mapfile -t ids < <(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+        --filter "label=com.docker.compose.service")
+    (( ${#ids[@]} > 0 )) || return 1
+    docker update --restart=no "${ids[@]}"
+    docker stop --timeout 60 "${ids[@]}"
+}
+park_project "$SPL_SOURCE_PROJECT"
+if [[ -n ${SPL_EXTRA_PROJECT:-} ]]; then park_project "$SPL_EXTRA_PROJECT"; fi
+original_api=$(docker ps -aq --filter "label=com.docker.compose.project=$SPL_SOURCE_PROJECT" \
+    --filter label=com.docker.compose.service=api)
+original_media=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/webapp/media"}}{{.Source}}{{end}}{{end}}' "$original_api")
+test -d "$original_media"
+backup="$SPL_DATA_DIR/pre-upgrade-media"
+test ! -e "$backup"
+mkdir -p -m 700 "$SPL_DATA_DIR"
+cp -a --reflink=always "$original_media" "$backup"
+scripts/library rocm prepare
+scripts/library rocm up
+scripts/library rocm ps
+curl -fsS --retry 30 --retry-all-errors --retry-delay 2 http://127.0.0.1/api/models/
+```
+
+`prepare` is a one-time step for a new project. It checks again, adds only missing files referenced by the second library, and writes a new SQLite volume. It refuses to overwrite an existing destination database. Conflicts require review. The previous SQLite volumes, application containers and model caches remain separate. The new project creates a fresh model cache and may download models on first use. Never run two writers against the same media folder. The HTTP example is local only. It does not configure HTTPS.
+
+Open http://127.0.0.1/ and play an existing mix before uploading a short test. New files go to the original `media/uploads` and `media/separate` directories. The two old databases are snapshots and do not receive new entries. Deleting content in the new UI removes files from the shared folder, so keep the backup. For subsequent starts reuse the exports and run `scripts/library rocm up`. For upgrades build a fresh tag and run `up` without repeating `prepare`. Keep the same `SPL_DATA_DIR` and `SPL_PROJECT` each time.
+
+### Return to the original service
+
+With the same exports and `park_project` function, park the new project first. Restore any deleted media from your backup without overwriting newer files. The following Bash commands restore the original project's normal restart policy and start its retained containers. Set `restore` to the additional project instead to return to its UI.
+
+```bash
+park_project "$SPL_PROJECT"
+restore=$SPL_SOURCE_PROJECT
+for service in redis api celery-fast celery-slow nginx; do
+    id=$(docker ps -aq --filter "label=com.docker.compose.project=$restore" \
+        --filter "label=com.docker.compose.service=$service")
+    test -n "$id"
+    docker update --restart=always "$id"
+    docker start "$id"
+done
+curl -fsS --retry 30 --retry-all-errors --retry-delay 2 http://127.0.0.1/ -o /dev/null
+```
+
+If preparation failed before creating any new containers, skip parking the new project. The upgraded database remains in its own volume. A rollback does not backport DeFormer records. Keep all copies and avoid automatic pruning.
+
+## Separate preview
+
+Run these commands from the integration checkout. The script has no host driver installer. Its `init` command creates a new media directory and a private copy of the Nginx templates outside the checkout. Leave `SPL_MEDIA_DIR` unset for this preview. The separate project owns its own SQLite, Redis, worker state, model cache and assets. Choose a new project if the default is already in use.
+
+```bash
+export SPL_PROJECT=spleeter-preview DEFORMER_ZFTURBO=1
 export SPL_DATA_DIR="$HOME/.local/share/$SPL_PROJECT"
 export ROCM_RENDER_DEVICE=/dev/dri/renderD128 ROCM_ARCH=gfx1103
 export SEPARATION_DEVICE=rocm
@@ -23,7 +97,7 @@ Save other work before the first GPU operation. Verify the target and render nod
 scripts/local-compose rocm run --rm --no-deps --entrypoint python3.11 celery-slow -m api.devices --device rocm
 scripts/local-compose rocm up -d --no-build --pull never
 scripts/local-compose rocm ps
-curl -fsS --retry 30 --retry-connrefused --retry-delay 2 http://127.0.0.1:18492/api/models/
+curl -fsS --retry 30 --retry-all-errors --retry-delay 2 http://127.0.0.1:18492/api/models/
 scripts/local-compose rocm logs --tail=50 celery-slow
 ```
 

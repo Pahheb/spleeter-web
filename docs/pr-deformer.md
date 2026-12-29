@@ -5,8 +5,9 @@ Expose Meta DeFormer's twelve instruments without multiplying the number of entr
 ## Changes
 
 * Add an opt-in, revision-pinned inference adapter, locked atomic downloads and verified offline reuse of all four official checkpoints.
-* Select checkpoint and 4, 6 or 12 outputs separately. Group in FP32 before encoding, preserving relative stem levels. Use Meta's fixed four-second window and CPU overlap-add.
+* Select checkpoint and 4, 6 or 12 outputs separately. Preview instrument badges for each mode. Group in FP32 before encoding, preserving relative stem levels. Use Meta's fixed four-second window and CPU overlap-add.
 * Keep legacy fields and URLs. Migration 0014 adds a canonical static selection, child file rows and separate static uniqueness indexes. Support recovery, cancellation, individual files and a streaming ZIP.
+* Offer a per-job ZFTurbo LowMem switch with `DEFORMER_ZFTURBO=1`. The build verifies the pinned CC BY-NC adapter, license and notice. No training package is needed.
 * Load native stems selectively and render DeFormer custom exports with local FFmpeg. Preserve floating-point peaks on WAV exports. Older models retain browser export.
 
 This branch includes the shared separation runner and lightweight test workflow. It runs independently of the AMD work. See `docs/deformer.md` for the build overlays, offline settings and API.
@@ -17,8 +18,9 @@ The default build excludes the external package and weights. Add `docker-compose
 
 ## Verification
 
-* Django checks, migration consistency, migration from populated 0013 and 19 local tests passed, including opt-in audio checks. CI uses synthetic fixtures without model downloads.
+* Django checks, migration consistency, migration from populated 0013 and 21 local tests passed, including opt-in audio checks. CI uses synthetic fixtures without model downloads.
 * Ran all four official checkpoints on CPU. Chromium exercised the 4/6/12 selectors and a twelve-stem job, playback, mute, solo, volume, unload, WAV mixdown and ZIP.
+* Verified the optional single-slot decoder against the original on a small CPU network. A separate combined deployment tested S on an AMD GPU with identical twelve-stem output on one synthetic input and 8.3% lower peak GPU allocation. No clear speed gain.
 * Production Webpack build passed. Standalone TypeScript checking still reports the upstream uploader's TS18046. No NVIDIA hardware or live cloud storage account was tested.
 * On a Ryzen 7 7840HS, a four-second stereo excerpt took approximately 264 s for S and 645 s for M in single warm FP32 measurements under load. Long CPU jobs remain expensive. Unsliced equivalence was checked on a small network.
 
