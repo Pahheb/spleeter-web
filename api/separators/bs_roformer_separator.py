@@ -171,7 +171,7 @@ class BSRoformerSeparator:
         
         return model
     
-    def demix(self, mix: np.ndarray, model) -> Dict[str, np.ndarray]:
+    def demix(self, mix: np.ndarray, model, names=None) -> Dict[str, np.ndarray]:
         """
         Separate audio mixture into stems using BS-RoFormer.
         
@@ -225,7 +225,12 @@ class BSRoformerSeparator:
         window_middle[-fade_size:] *= fadeout
         
         # Number of stems
-        S = len(self.config.training.instruments)
+        native = list(self.config.training.instruments)
+        instruments = native if names is None else list(names)
+        S = len(instruments)
+        if S == 0 or len(set(instruments)) != S:
+            raise ValueError('Expected distinct BS-RoFormer sources')
+        indices = [native.index(name) for name in instruments] if instruments != native else None
         
         # Calculate total number of segments for progress bar
         total_segments = 0
@@ -260,7 +265,7 @@ class BSRoformerSeparator:
                     if len(batch_data) >= batch_size or (i >= mix_tensor.shape[1]):
                         arr = torch.stack(batch_data, dim=0)
                         with self.performance.autocast(device):
-                            prediction = model(arr)
+                            prediction = model(arr) if indices is None else model(arr, stem_indices=indices)
                         x = prediction.float().to(accumulator)
                         del prediction
                         
@@ -292,82 +297,34 @@ class BSRoformerSeparator:
         
         # Convert to dict mapping stem names to numpy arrays
         sources = {}
-        instruments = self.config.training.instruments
         for idx, name in enumerate(instruments):
             sources[name] = estimated_sources[idx].cpu().numpy()
         
         return sources
     
-    def _combine_stems_for_4_output(self, sources: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
-        """
-        Combine 6-stem output to 4-stem output by merging guitar and piano into other.
-        
-        :param sources: Dictionary with 6 stems (bass, drums, other, vocals, guitar, piano)
-        :return: Dictionary with 4 stems (bass, drums, other, vocals)
-        """
-        result = {
-            'vocals': sources['vocals'],
-            'drums': sources['drums'],
-            'bass': sources['bass'],
-            # Combine other + guitar + piano into "other"
-            'other': sources['other'] + sources['guitar'] + sources['piano']
-        }
-        return result
-    
-    def _combine_stems_for_5_output_guitar(self, sources: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
-        """
-        Combine 6-stem output to 5-stem output with guitar as separate stem (piano merged into other).
-        
-        :param sources: Dictionary with 6 stems (bass, drums, other, vocals, guitar, piano)
-        :return: Dictionary with 5 stems (bass, drums, other, vocals, guitar)
-        """
-        result = {
-            'vocals': sources['vocals'],
-            'drums': sources['drums'],
-            'bass': sources['bass'],
-            'guitar': sources['guitar'],
-            # Combine other + piano into "other"
-            'other': sources['other'] + sources['piano']
-        }
-        return result
-    
-    def _combine_stems_for_5_output_piano(self, sources: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
-        """
-        Combine 6-stem output to 5-stem output with piano as separate stem (guitar merged into other).
-        
-        :param sources: Dictionary with 6 stems (bass, drums, other, vocals, guitar, piano)
-        :return: Dictionary with 5 stems (bass, drums, other, vocals, piano)
-        """
-        result = {
-            'vocals': sources['vocals'],
-            'drums': sources['drums'],
-            'bass': sources['bass'],
-            'piano': sources['piano'],
-            # Combine other + guitar into "other"
-            'other': sources['other'] + sources['guitar']
-        }
-        return result
-    
-    def _get_output_stems(self, sources: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
-        """
-        Get output stems based on stem_mode.
-        
-        :param sources: Dictionary with 6 stems from model
-        :return: Dictionary with combined stems based on stem_mode
-        """
-        if self.stem_mode == self.STEM_MODE_4:
-            return self._combine_stems_for_4_output(sources)
-        elif self.stem_mode == self.STEM_MODE_5_GUITAR:
-            return self._combine_stems_for_5_output_guitar(sources)
-        elif self.stem_mode == self.STEM_MODE_5_PIANO:
-            return self._combine_stems_for_5_output_piano(sources)
-        elif self.stem_mode == self.STEM_MODE_6:
-            # Return all 6 stems without combining
-            return sources
-        else:
-            # Default to 4-stem
-            return self._combine_stems_for_4_output(sources)
-    
+    def _groups(self):
+        """Use the same native grouping for mask selection and final summation."""
+        if self.stem_mode == self.STEM_MODE_6:
+            return {key: (key,) for key in self.STEM_NAMES}
+        keys = ['vocals', 'drums', 'bass']
+        if self.stem_mode == self.STEM_MODE_5_GUITAR:
+            keys.append('guitar')
+        if self.stem_mode == self.STEM_MODE_5_PIANO:
+            keys.append('piano')
+        groups = {name: (name,) for name in keys}
+        groups['other'] = tuple(name for name in self.STEM_NAMES if name not in groups)
+        return groups
+
+    def _get_output_stems(self, sources, parts=None):
+        output = {}
+        for key, group in self._groups().items():
+            if parts is None or parts.get(key):
+                result = sources[group[0]]
+                for name in group[1:]:
+                    result = result + sources[name]
+                output[key] = result
+        return output
+
     def create_static_mix(self, parts: Dict[str, bool], input_path: str, output_path: Path):
         """
         Create a static mix by performing source separation and combining selected stems.
@@ -386,17 +343,16 @@ class BSRoformerSeparator:
         # AudioAdapter returns (samples, channels)
         mix = waveform.T
         
-        # Separate into 6 stems
-        sources_6 = self.demix(mix, model)
-        
-        # Get output stems based on stem_mode
-        output_sources = self._get_output_stems(sources_6)
-        
-        # Free GPU memory
+        groups = self._groups()
+        selected = [name for key in parts if parts[key] and key in groups for name in groups[key]]
+        names = selected if os.getenv('SELECTIVE_DECODING', '1') == '1' else None
+        sources = self.demix(mix, model, names)
+        output_sources = self._get_output_stems(sources, parts)
+
         del model
         if self.device == 'cuda':
             torch.cuda.empty_cache()
-        
+
         # Combine selected parts
         final_source = None
         for stem_name, include in parts.items():

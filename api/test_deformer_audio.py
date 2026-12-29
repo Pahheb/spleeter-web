@@ -48,6 +48,30 @@ class AudioTests(TestCase):
         for key in stems.NATIVE:
             torch.testing.assert_close(output[key], reference[key], rtol=2e-5, atol=2e-6)
 
+    def test_partial_decoder(self):
+        import torch
+        from deformer import Separator
+        from deformer.model import DeFormer, DeFormerConfig
+        from .separators.deformer_separator import lowmem_model
+        torch.manual_seed(7)
+        cfg = DeFormerConfig(segment_samples=44100, dims=[4, 16, 32], slot_width=32, n_demix_layers=1)
+        signal = torch.randn(2, 55000)
+        net = DeFormer(cfg).eval()
+        names = ('vocals', 'e_guitar', 'drums')
+        for lowmem in (False, True) if os.getenv('DEFORMER_ZFTURBO') == '1' else (False,):
+            model = lowmem_model(net, 'cpu') if lowmem else net
+            adapter = DeformerSeparator(dict(lowmem=lowmem, overlap=0.5), 'cpu', 0)
+            adapter.slice_elements = 20000
+            engine = Separator(model, batch_size=2, overlap=0.5)
+            subset = adapter.infer(engine, signal, 44100, names)
+            self.assertEqual(tuple(subset), names)
+            self.assertEqual(model.bottleneck.n_slots, 12)
+            self.assertEqual(model.n_slots, 12)
+            reference = adapter.infer(engine, signal, 44100)
+            self.assertEqual(len(reference), 12)
+            for name in names:
+                torch.testing.assert_close(subset[name], reference[name], rtol=2e-5, atol=2e-6)
+
     def test_codec_and_mix(self):
         import soundfile
         import torch

@@ -5,7 +5,7 @@ import os
 import subprocess
 import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import requests
@@ -111,6 +111,46 @@ def lowmem_model(model, device):
     return variant.to(device).eval()
 
 
+@contextmanager
+def selected_decoder(separator, names):
+    """Narrow only independent readouts, retaining all joint attention slots."""
+    if tuple(names) == NATIVE:
+        yield
+        return
+    import torch
+    from dataclasses import replace
+    ids = [NATIVE.index(name) for name in names]
+    if not ids or len(ids) != len(set(ids)):
+        raise ValueError('Expected distinct DeFormer sources')
+    net = separator.model
+    cfg, count = separator.cfg, net.n_slots
+    # The official overlap-add allocates according to separator.cfg. Keep
+    # net.cfg and the bottleneck's own slot count unchanged.
+    separator.cfg = replace(cfg, sources=list(names))
+    net.n_slots = len(ids)
+    try:
+        if hasattr(net, '_decode_slots'):
+            decode = net._decode_slots
+            net._decode_slots = lambda slots, levels, indices: decode(
+                slots, levels, [ids[i] for i in indices])
+            try:
+                yield
+            finally:
+                del net._decode_slots
+        else:
+            readout = net.upsamplers[-1]
+            original = readout.slots
+            readout.slots = torch.nn.ModuleList([original[i] for i in ids])
+            try:
+                # Selection is downstream of every interacting slot and FiLM.
+                with net.bottleneck.register_forward_hook(lambda module, inputs, out: out[:, ids]):
+                    yield
+            finally:
+                readout.slots = original
+    finally:
+        separator.cfg, net.n_slots = cfg, count
+
+
 class DeformerSeparator:
     def __init__(self, args, device, bitrate):
         self.args = args
@@ -153,14 +193,14 @@ class DeformerSeparator:
                     self.slice_elements if self.low != '0' and not self.zfturbo else 'off')
         return Separator(model, batch_size=self.batch, overlap=self.args['overlap'])
 
-    def infer(self, model, wave, rate):
+    def infer(self, model, wave, rate, names=NATIVE):
         import torch
         from deformer.low_memory import low_memory
         sliced = self.low != '0' and not self.zfturbo
         slices = low_memory(model.model, self.slice_elements) if sliced else nullcontext()
-        with torch.inference_mode(), slices, self.performance.kernels(self.device):
+        with torch.inference_mode(), selected_decoder(model, names), slices, self.performance.kernels(self.device):
             output = model.separate(wave, rate)
-        if set(output) != set(NATIVE) or any(t.shape != (2, wave.size(-1)) for t in output.values()):
+        if set(output) != set(names) or any(t.shape != (2, wave.size(-1)) for t in output.values()):
             raise ValueError('Unexpected number of DeFormer channels or frames')
         return output
 
@@ -168,12 +208,14 @@ class DeformerSeparator:
         from deformer import write_audio
         import torch
         wave, rate = decode(source)
-        sources = self.infer(self.load(), wave, rate)
         mapping = groups(self.args['mode'])
         ext = output_format_to_ext(self.bitrate)
         if parts is not None:
             names = tuple(name for part in mapping if parts[part] for name in mapping[part])
             mapping = {'mix': names}
+        required = tuple(name for group in mapping.values() for name in group)
+        selected = required if parts is not None and os.getenv('SELECTIVE_DECODING', '1') == '1' else NATIVE
+        sources = self.infer(self.load(), wave, rate, selected)
         # One gain for the whole export, only when a bounded codec would clip.
         peak = 0.0
         for names in mapping.values():

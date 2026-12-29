@@ -450,7 +450,8 @@ class BSRoformer(Module):
             self,
             raw_audio,
             target=None,
-            return_loss_breakdown=False
+            return_loss_breakdown=False,
+            stem_indices=None
     ):
         """
         einops
@@ -525,9 +526,11 @@ class BSRoformer(Module):
 
         x = self.final_norm(x)
 
-        num_stems = len(self.mask_estimators)
-
-        mask = torch.stack([fn(x) for fn in self.mask_estimators], dim=1)
+        if stem_indices is not None and (self.training or exists(target)):
+            raise ValueError('Selective mask estimation is inference-only')
+        indices = range(len(self.mask_estimators)) if stem_indices is None else stem_indices
+        num_stems = len(indices)
+        mask = torch.stack([self.mask_estimators[i](x) for i in indices], dim=1)
         mask = rearrange(mask, 'b n t (f c) -> b n f t c', c=2)
         
         if x_is_mps:
@@ -552,7 +555,7 @@ class BSRoformer(Module):
 
         recon_audio = rearrange(recon_audio, '(b n s) t -> b n s t', s=self.audio_channels, n=num_stems)
 
-        if num_stems == 1:
+        if num_stems == 1 and stem_indices is None:
             recon_audio = rearrange(recon_audio, 'b 1 s t -> b s t')
 
         # if a target is passed in, calculate loss for learning

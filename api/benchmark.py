@@ -35,6 +35,7 @@ def main():
     from .performance import ATTENTION, PRECISIONS
     parser.add_argument('--attention', choices=ATTENTION)
     parser.add_argument('--precision', choices=PRECISIONS)
+    parser.add_argument('--stems', nargs='+', help='Decode a subset of native names for a static mix')
     args = parser.parse_args()
     family = 'DEFORMER' if args.model.startswith('deformer_') else 'BS_ROFORMER'
     if args.precision or args.attention:
@@ -102,6 +103,18 @@ def main():
     else:
         options.update(segment=separator.segment, overlap=separator.overlap)
 
+    native = []
+    if model_id == 'deformer':
+        from .stems import NATIVE
+        native = list(NATIVE)
+    elif model_id == 'bs_roformer_6s':
+        native = list(separator.config.training.instruments)
+    names = args.stems or native
+    if args.stems and (len(set(names)) != len(names) or not set(names).issubset(native)):
+        parser.error('Expected distinct native stem names')
+    if native:
+        options['names'] = names
+
     # Fixed FFmpeg stereo decode for all backends. Benchmark model time independently of codecs.
     pcm = subprocess.check_output(['ffmpeg', '-v', 'error', '-nostdin', '-i', str(args.audio),
                                    '-ar', '44100', '-ac', '2', '-f', 'f32le', '-'])
@@ -112,9 +125,9 @@ def main():
         random.seed(0)
         torch.manual_seed(0)
         if model_id == 'deformer':
-            return list(separator.infer(model, wave, 44100).values())
+            return list(separator.infer(model, wave, 44100, names).values())
         if model_id == 'bs_roformer_6s':
-            return [torch.from_numpy(x) for x in separator.demix(wave.numpy(), model).values()]
+            return [torch.from_numpy(x) for x in separator.demix(wave.numpy(), model, names).values()]
         return list(separator.infer(model, wave))
 
     profile = {}
@@ -167,9 +180,13 @@ def main():
         if args.reference.exists():
             from .quality import compare
             ref = np.load(args.reference, mmap_mode='r', allow_pickle=False)
+            if args.stems and len(ref) == len(native):
+                ref = ref[[native.index(name) for name in names]]
             if ref.shape != (len(values), *wave.shape):
                 raise ValueError('Reference shape mismatch')
             truth = np.load(args.truth, mmap_mode='r', allow_pickle=False) if args.truth else None
+            if truth is not None and args.stems and len(truth) == len(native):
+                truth = truth[[native.index(name) for name in names]]
             if truth is not None and truth.shape != ref.shape:
                 raise ValueError('Truth shape mismatch')
             report['differences'] = [compare(value.numpy(), ref[i], truth[i] if truth is not None else None)

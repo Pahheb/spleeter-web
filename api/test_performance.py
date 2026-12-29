@@ -20,6 +20,32 @@ class SettingsTests(TestCase):
 
 @skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires worker libraries')
 class PerformanceTests(TestCase):
+    def test_selective_masks(self):
+        import torch
+        from .separators.bs_roformer import BSRoformer
+        torch.manual_seed(0)
+        model = BSRoformer(16, depth=1, heads=2, dim_head=8, stereo=True, num_stems=6,
+                           stft_n_fft=64, stft_win_length=64, stft_hop_length=16,
+                           freqs_per_bands=(8, 8, 8, 9)).eval()
+        wave = torch.randn(2, 2, 1024)
+        with torch.inference_mode():
+            full = model(wave)
+            for indices in ([3], [5, 1, 4]):
+                partial = model(wave, stem_indices=indices)
+                torch.testing.assert_close(partial, full[:, indices])
+
+    def test_bs_groups(self):
+        from .separators.bs_roformer_separator import BSRoformerSeparator
+        separator = BSRoformerSeparator(cpu_separation=True)
+        native = dict(bass=1, drums=2, other=4, vocals=8, guitar=16, piano=32)
+        for mode, expected in [('4stem', 52), ('5stem_piano', 20), ('5stem_guitar', 36), ('6stem', 4)]:
+            separator.stem_mode = mode
+            full = separator._get_output_stems(native)
+            self.assertEqual(full['other'], expected)
+            self.assertEqual(sum(full.values()), 63)
+            subset = {name: native[name] for name in separator._groups()['other']}
+            self.assertEqual(separator._get_output_stems(subset, {'other': True}), {'other': expected})
+
     def test_quality(self):
         import numpy as np
         from .quality import compare
