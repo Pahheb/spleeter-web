@@ -89,3 +89,13 @@ Additional tools support first-pass operator profiling, compiler setup/backend t
 bsops and bsfastops captured dispatch and allocation. Results now in docs/performance-results.md (draft). Offline optune2 measured 2.66–2.80× GEMM speedups. bsreplay loaded three solutions, first 13.030 s and warm 15.004 s including a pause. projtune saved 11 validated solutions. Compare bsproj, bsprojrot, bsprojtrans and sproj before deciding on replay. sauto completed with 20.788 s warm, 0.00649 aggregate relative L2 vs Meta BF16. Draft results regenerate from private logs using PYTHONPATH=. python3 ../perfdata/aggregate.py (replaces tables below Detailed runs only).
 
 Queue at 22:35 UTC: s32rot, tilesfinal, cpus32, zsrow/zsslot/zsmlp, bstrans2, bscache2, paper_advfast, defaulttests, bsworkercompiled and tuning trials. Preserve every completed log. Next check worker compilation after restart and cache, run final tests, review documentation and fast-forward only the performance branch.
+
+## Layout sweep and later queue (benchmark tools 4b80860)
+
+Pushed through 4b80860 to the personal performance branch. The final profiler sweep in tilesfinal reproduced FP32 tiled regressions (S 153.62 vs 64.93 ms, BS 915.63 vs 390.8 ms) and confirmed 64 × 32 with 4 warps for both mixed cases. s32rot complete, maximum absolute error 6.77e-7 but no clear FP32 speedup, 114.405 s warm with thermal pauses. Aggregate sauto relative L2 0.000816 vs s0. Residual RMS 0.0000693, peak adjacent difference change 0.000449. Added residual step and DC checks plus optional worker transformer compilation and corrected precision logs, awaiting final validation.
+
+As of 22:41 UTC cpus32 running. Do not duplicate queued cases. Watch using python3 ../perfdata/times.py cpus32 zsrow bstrans2 paper_advfast bsproj bsprojrot and inspect logs for defaulttests, bsworkercompiled, hipfinal, cpufinal, bscache2 and sproj. Rebuild the draft tables after the queue. The final monitoring stop file is ../perfdata/finishmonitor. Keep generated benchmark data private.
+
+## Worker logging and CPU control (tooling 4b80860)
+
+The inference child now logs effective precision, SDPA and rotary policy instead of an unconditional FP32 claim. defaulttests system check and migration check passed. The lightweight suite ran 48 tests with 18 opt-in skips and no failures. cpus32 and cpusbf first passes took 166.848 and 108.762 s, 7632 and 5692 MiB RSS, with 24 and 6 pauses respectively. bstrans2 reused Inductor artifacts across workers, 1.032 s backend time vs 38.366 s cold, 4 graphs and no additional graphs across two repeats. Observed 12.509 s first, 10.996 s warm with thermal pauses. Next check bsworkercompiled with the actual cache export wrapper, then finalize tuning and regression results.

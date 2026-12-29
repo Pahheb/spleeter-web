@@ -10,6 +10,18 @@ class RunnerTests(TestCase):
     def setUp(self):
         self.mix = SimpleNamespace(separator='htdemucs', separator_args={'random_shifts': 0}, bitrate=0)
 
+    @patch('api.tasks.get_separator')
+    @patch('api.devices.resolve', return_value='cpu')
+    def test_log_worker_precision(self, resolve, separator):
+        from .inference import separate
+        from .performance import Inference
+        separator.return_value.performance = Inference('bf16', 'auto', 'complex')
+        with patch.dict('os.environ'), self.assertLogs(level='WARNING') as logs:
+            separate(dict(separator='deformer', args={}, bitrate=0, parts=None,
+                          source='input', destination='output'))
+        self.assertIn('backend=cpu precision=BF16 attention=auto rotary=complex', ' '.join(logs.output))
+        separator.return_value.separate_into_parts.assert_called_once_with('input', 'output')
+
     @patch('api.inference.subprocess.Popen')
     def test_child_failure(self, spawn):
         spawn.return_value.wait.return_value = -9
