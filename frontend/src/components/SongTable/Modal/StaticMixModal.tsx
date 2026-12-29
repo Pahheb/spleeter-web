@@ -143,7 +143,8 @@ class StaticMixModal extends React.Component<Props, State> {
   };
 
   handleModelChange = (newModel: string, options = defaultDeformer): void => {
-    this.setState({ model: newModel, options, selected: [] });
+    const reset = newModel !== this.state.model || options.mode !== this.state.options.mode;
+    this.setState({ model: newModel, options, selected: reset ? [] : this.state.selected });
     console.log('Model change:', newModel);
   };
 
