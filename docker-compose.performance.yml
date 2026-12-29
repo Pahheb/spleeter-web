@@ -1,0 +1,29 @@
+# Optional last overlay. All tuning applies only to the separation worker.
+services:
+  celery-slow:
+    environment:
+      DEFORMER_ROTARY: ${DEFORMER_ROTARY:-reference}
+      BS_ROFORMER_ROTARY: ${BS_ROFORMER_ROTARY:-reference}
+      DEFORMER_PRECISION: ${DEFORMER_PRECISION:-fp32}
+      DEFORMER_ATTENTION: ${DEFORMER_ATTENTION:-reference}
+      BS_ROFORMER_PRECISION: ${BS_ROFORMER_PRECISION:-fp32}
+      BS_ROFORMER_ATTENTION: ${BS_ROFORMER_ATTENTION:-reference}
+      BS_ROFORMER_COMPILE: ${BS_ROFORMER_COMPILE:-off}
+      ROCM_TUNING_FILE: ${ROCM_TUNING_FILE:-}
+      TORCHINDUCTOR_COMPILE_THREADS: "1"
+      SELECTIVE_DECODING: ${SELECTIVE_DECODING:-1}
+      DEFORMER_SLOTS_PER_DECODE: ${DEFORMER_SLOTS_PER_DECODE:-1}
+      DEFORMER_ATTENTION_ROWS: ${DEFORMER_ATTENTION_ROWS:-}
+      DEFORMER_MLP_ROWS: ${DEFORMER_MLP_ROWS:-}
+      DEFORMER_LOWMEM_BATCH_SIZE: ${DEFORMER_LOWMEM_BATCH_SIZE:-1}
+      BS_ROFORMER_BATCH_SIZE: ${BS_ROFORMER_BATCH_SIZE:-}
+      NATIVE_CACHE_DIR: ${NATIVE_CACHE_DIR:-}
+      NATIVE_CACHE_MIB: ${NATIVE_CACHE_MIB:-4096}
+      TORCHINDUCTOR_CACHE_DIR: /var/cache/separation/inductor
+      TRITON_CACHE_DIR: /var/cache/separation/triton
+      MIOPEN_USER_DB_PATH: /var/cache/separation/miopen-db
+      MIOPEN_CUSTOM_CACHE_DIR: /var/cache/separation/miopen
+    volumes:
+      - separation-performance:/var/cache/separation
+volumes:
+  separation-performance: {}
