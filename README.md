@@ -5,6 +5,10 @@ Spleeter Web is a web application for isolating or removing the vocal, accompani
 
 The app uses [Django](https://www.djangoproject.com/) for the backend API and [React](https://reactjs.org/) for the frontend. [Celery](https://docs.celeryproject.org/en/stable/getting-started/introduction.html) is used for the task queue. Docker images are available, including ones with GPU support.
 
+### Combined DeFormer and ROCm build
+
+For the optional features in this branch, [build the local checkout](docs/self-hosted.md). The guide covers an isolated preview, CPU and GPU startup, library migration and rollback. Choose [DeFormer](docs/deformer.md) for up to twelve stems or use the [ROCm worker](docs/rocm.md) with existing PyTorch models. Check the [Radeon 780M measurements](docs/benchmarks.md) before queuing a full song. See [fork maintenance](docs/maintenance.md) for branch updates and the two proposed contributions.
+
 **Supported models**:
 
 - [Spleeter](https://github.com/deezer/spleeter) (`4stems-model` and `5stems-model`)
