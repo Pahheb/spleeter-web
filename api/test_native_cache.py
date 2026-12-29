@@ -1,12 +1,12 @@
 """Cache tests use tiny private arrays and no model downloads."""
 import os
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 import numpy as np
 
-from .native_cache import NativeCache, enabled
+from .native_cache import NativeCache, cached, enabled, identity
 from .performance import Inference
 
 
@@ -49,6 +49,42 @@ class CacheTests(TestCase):
         self.get('c')
         self.get('c')
         self.assertEqual(self.compute.call_count, 4)
+
+    @skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires worker libraries')
+    def test_identity(self):
+        source = self.cache.root / 'input'
+        source.write_bytes(b'input')
+        weights = self.cache.root / 'weights'
+        weights.write_bytes(b'weights')
+        samples = self.outputs['a']
+        options = dict(policy=vars(Inference()), overlap=.5)
+
+        def key():
+            return identity(source, samples, 'cpu', 'deformer', options, [weights])
+
+        versions = [key()]
+        samples[0, 0] += 1
+        versions.append(key())
+        options['overlap'] = .25
+        versions.append(key())
+        weights.write_bytes(b'new weights')
+        versions.append(key())
+        source.write_bytes(b'another recording')
+        versions.append(key())
+        self.assertEqual(len(set(versions)), len(versions))
+        self.assertEqual(versions[-1], key())
+
+    def test_cache_error_does_not_retry_inference(self):
+        with patch.dict(os.environ, {'NATIVE_CACHE_DIR': str(self.cache.root)}):
+            with patch.object(NativeCache, '_read', side_effect=PermissionError()):
+                with self.assertLogs('api.native_cache', level='WARNING'):
+                    cached('a' * 64, self.names, 30, self.compute)
+            self.compute.assert_called_once()
+            self.compute.reset_mock()
+            self.compute.side_effect = OSError('decoder')
+            with self.assertRaisesRegex(OSError, 'decoder'):
+                cached('a' * 64, self.names, 30, self.compute)
+            self.compute.assert_called_once()
 
     def test_concurrent_miss(self):
         from concurrent.futures import ThreadPoolExecutor

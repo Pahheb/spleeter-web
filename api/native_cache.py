@@ -21,12 +21,26 @@ def enabled(policy):
     return bool(os.getenv('NATIVE_CACHE_DIR')) and policy.precision == 'fp32'
 
 
-def identity(source, device, model, options, files):
+def identity(source, wave, device, model, options, files):
+    from importlib.metadata import version
+    import numpy as np
     import torch
+    # The same input can decode differently across library revisions. Include
+    # the actual samples too, without making a second full-length copy.
+    pcm = np.asarray(wave)
+    decoded = hashlib.sha256()
+    for channel in pcm.reshape(-1, pcm.shape[-1]):
+        for start in range(0, len(channel), 2**18):
+            decoded.update(np.ascontiguousarray(channel[start:start + 2**18]))
+    if options['policy']['rotary'] == 'complex':
+        files = [*files, Path(__file__).parent / 'separators' / 'rotary.py']
     # Invalidate on changes to pinned weights, configuration, local adapter,
     # operator backend, precision or the shared execution policy.
     gpu = torch.cuda.get_device_properties(0) if device == 'cuda' else None
     data = dict(source=digest(source), model=model, options=options,
+                decoded=decoded.hexdigest(), shape=pcm.shape, dtype=str(pcm.dtype),
+                dependencies={name: version(name) for name in (
+                    ('torchaudio',) if model == 'deformer' else ('rotary-embedding-torch', 'einops'))},
                 files=[digest(path) for path in files],
                 policy=digest(Path(__file__).with_name('performance.py')),
                 torch=torch.__version__, threads=torch.get_num_threads(),
@@ -92,14 +106,13 @@ class NativeCache:
                         value = np.asarray(outputs[name])
                         if value.shape != (2, frames) or value.dtype != np.dtype('<f4'):
                             raise ValueError('Expected native FP32 stereo stems')
-                        for start in range(0, frames, 2**20):
-                            # Write each stereo channel in order without a full song copy.
-                            if not np.isfinite(value[:, start:start + 2**20]).all():
-                                raise ValueError('Non-finite cache input')
                         for channel in value:
-                            buf = memoryview(np.ascontiguousarray(channel)).cast('B')
-                            sha.update(buf)
-                            handle.write(buf)
+                            for start in range(0, frames, 2**18):
+                                chunk = np.ascontiguousarray(channel[start:start + 2**18])
+                                if not np.isfinite(chunk).all():
+                                    raise ValueError('Non-finite cache input')
+                                sha.update(chunk)
+                                handle.write(chunk)
                     handle.flush()
                     os.fsync(handle.fileno())
                     staging.replace(self.root / f'{key}-{sha.hexdigest()}.f32')
@@ -110,6 +123,8 @@ class NativeCache:
         from filelock import FileLock
         size = len(names) * 2 * frames * 4
         if size > self.limit:
+            with self.index:
+                self._make_room(0)
             return compute()
         # Bounded stripe locks coalesce identical misses, without holding the
         # eviction lock through inference. Different keys can compute in parallel.
@@ -134,4 +149,17 @@ def cached(key, names, frames, compute):
     except OSError:
         LOG.warning('Could not open native cache, bypassing it', exc_info=True)
         return compute()
-    return cache.get(key, names, frames, compute)
+    started = False
+
+    def once():
+        nonlocal started
+        started = True
+        return compute()
+
+    try:
+        return cache.get(key, names, frames, once)
+    except OSError:
+        if started:
+            raise
+        LOG.warning('Could not read native cache, bypassing it', exc_info=True)
+        return compute()

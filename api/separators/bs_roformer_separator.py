@@ -346,7 +346,7 @@ class BSRoformerSeparator:
         files = [__file__, folder / 'attend.py', folder / 'bs_roformer.py', self.model_path, self.config_path]
         config = dict(rate=self.sample_rate, policy=vars(self.performance), batch=self.config.inference.batch_size,
                       accumulation=os.getenv('BS_ROFORMER_ACCUMULATION_DEVICE'))
-        key = native_cache.identity(input_path, self.device, 'bs_roformer', config, files)
+        key = native_cache.identity(input_path, mix, self.device, 'bs_roformer', config, files)
         return native_cache.cached(key, self.STEM_NAMES, mix.shape[-1], lambda: self.demix(mix, self.get_model()))
 
     def create_static_mix(self, parts: Dict[str, bool], input_path: str, output_path: Path):

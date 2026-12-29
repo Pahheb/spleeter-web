@@ -69,3 +69,9 @@ Both BS feed-forward compile trials originally failed in the Inductor cache pick
 ## Rotary reuse (compiler import fix 4f7f8bd)
 
 Complex multiplication with cached FP32 phases, enabled only by request. BS FP32 11.940 s vs 13.637, worst absolute difference 1.16e-6. Tiled FP16 + complex rotation 2.369 s warm vs 4.291 without rotary reuse, peak 1405 MiB. On the 16 s clip, 12.515 s vs 67.626 s for baseline (5.40× first inference). S tiled warm 20.775 vs 27.465, peak 4100 MiB vs 6200 baseline. Quiet channels still have larger relative errors, so reference remains the default. CPU FP32 rotary run had cooldowns and cannot justify a default. Additional 16 s and 6 s checks compare raw output. Native GPU M layout probes also used math under auto, CPU profiler confirmed aten::_scaled_dot_product_flash_attention_for_cpu.
+
+## Exact cache invalidation (rotary e4fbd80)
+
+The cache now also hashes the actual decoded PCM in bounded blocks, the model implementation and operator package versions. The cache bypasses permission errors without re-running failed inference. New identity, failure-path and corruption tests passed. cpusuite ran 45 tests (one HIP-only skip), Django system and migration consistency checks passed. The previous bscache result predates this identity expansion. Verify bscache2 before final delivery.
+
+M combined first pass 99.071 s including cooldowns and warm 51.719 s, 6443 MiB peak, worst absolute error 0.000603. bstrans compiled 24 BS transformer modules into four graphs, 38.366 s backend compile time and 9.211 s warm FP32. bstrans2 will check restart cost. Inspect hiptests2 and the remaining serial queue before publication.

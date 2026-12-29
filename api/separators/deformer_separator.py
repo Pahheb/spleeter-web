@@ -275,7 +275,9 @@ class DeformerSeparator:
         if native_cache.enabled(self.performance):
             from deformer import inference
             from deformer.model import deformer
-            files = [__file__, inference.__file__, deformer.__file__, checkpoint(self.args['checkpoint'])]
+            package = Path(deformer.__file__).parent
+            files = [__file__, inference.__file__, *sorted(package.glob('*.py')),
+                     package.parent / 'low_memory.py', checkpoint(self.args['checkpoint'])]
             if self.zfturbo:
                 from deformer_zfturbo import lowmem
                 files.append(lowmem.__file__)
@@ -283,7 +285,7 @@ class DeformerSeparator:
                           batch=self.batch, low=self.low, zfturbo=self.zfturbo, policy=vars(self.performance),
                           settings={key: os.getenv(key) for key in ('DEFORMER_SLICE_ELEMENTS',
                                     'DEFORMER_SLOTS_PER_DECODE', 'DEFORMER_ATTENTION_ROWS', 'DEFORMER_MLP_ROWS')})
-            key = native_cache.identity(source, self.device, 'deformer', config, files)
+            key = native_cache.identity(source, wave, self.device, 'deformer', config, files)
             values = native_cache.cached(key, NATIVE, wave.size(-1), lambda: self.infer(self.load(), wave, rate))
             sources = {name: torch.as_tensor(value) for name, value in values.items()}
         else:
