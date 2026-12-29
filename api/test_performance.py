@@ -4,6 +4,20 @@ from unittest import TestCase, skipUnless
 
 
 class SettingsTests(TestCase):
+    def test_deferred_youtube_imports(self):
+        from unittest.mock import patch
+        from django.core.exceptions import ValidationError
+        from yt_dlp.utils import DownloadError
+        from .validators import is_valid_youtube
+        from .youtubedl import download_audio
+        with patch('yt_dlp.YoutubeDL') as constructor:
+            client = constructor.return_value.__enter__.return_value
+            client.extract_info.side_effect = DownloadError('offline')
+            with self.assertRaises(ValidationError):
+                is_valid_youtube('https://example.invalid/')
+            client.extract_info.side_effect = [{'duration': 1}, {'requested_downloads': [{'filepath': 'a.wav'}]}]
+            self.assertEqual(download_audio('https://example.invalid/', 'a.%(ext)s'), 'a.wav')
+
     def test_isolated_settings(self):
         from unittest.mock import patch
         from .performance import Inference, positive

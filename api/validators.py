@@ -3,7 +3,6 @@ import os
 import magic
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from yt_dlp.utils import DownloadError
 
 from .youtubedl import get_meta_info
 
@@ -48,6 +47,7 @@ def is_valid_youtube(link):
 
     :param link: YouTube link to validate
     """
+    from yt_dlp.utils import DownloadError
     try:
         info = get_meta_info(link)
         if info['duration'] > settings.YOUTUBE_LENGTH_LIMIT:
