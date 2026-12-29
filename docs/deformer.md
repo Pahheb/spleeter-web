@@ -27,6 +27,14 @@ Open http://127.0.0.1:18500. For NVIDIA, replace the first two files with `docke
 
 For a non-Docker setup, install `requirements-deformer.txt` in the existing worker virtual environment after the regular pinned requirements. Set `DEFORMER_ENABLED=1` on the API and slow worker, apply migrations, rebuild the frontend and restart both services. The standalone feature uses `CPU_SEPARATION` to select CPU or NVIDIA. The combined version also supports per-model settings.
 
+## Optional ZFTurbo low memory
+
+The standard path already uses Meta's layer slicing. To add a switch to both creation forms, export `DEFORMER_ZFTURBO=1` before building and starting the stack. Rebuild the slow worker and recreate both the API and the worker. The switch is off on new jobs. Choose **Low memory (ZFTurbo)** to decode one instrument at a time with four attention rows per chunk. In this mode the worker uses batch 1, replacing Meta's activation slicing. The checkpoint, FP32 policy, full four-second context, resampling and Meta overlap-add are unchanged. Lower peak allocation may help a tight memory budget. Speed and output differences depend on the device. Try S and a short excerpt first.
+
+The opt-in build fetches only [ZFTurbo's DeFormerLowMem adapter](https://github.com/ZFTurbo/Music-Source-Separation-Training/blob/83d87ed6b557a8779f784fad1f7ed99dcf04db4f/models/deformer/lowmem.py), its [notice](https://github.com/ZFTurbo/Music-Source-Separation-Training/blob/83d87ed6b557a8779f784fad1f7ed99dcf04db4f/models/deformer/NOTICE.md) and its [CC BY-NC 4.0 license](https://github.com/ZFTurbo/Music-Source-Separation-Training/blob/83d87ed6b557a8779f784fad1f7ed99dcf04db4f/models/deformer/LICENSE). Copyright © Meta Platforms, Inc. and affiliates. ZFTurbo adapted the forward pass. The installer verifies SHA-256 and redirects two imports to the pinned Meta model modules, which have identical source blobs to ZFTurbo's copies. It installs no training environment, extra weights or alternate stitching code. For a virtual environment use `python3.11 scripts/install_deformer_lowmem.py` after installing Meta's dependency, then enable the same flag in both services. Keep enabled images private.
+
+Add `"lowmem": true` to `separator_args` only if `/api/models/` advertises `zfturbo`. The selection appears in the mix details and filename and survives recovery. Omitting it or explicitly sending false preserves the original job identity. A disabled installation can still play saved mixes.
+
 ## Cache and settings
 
 On first use the slow worker downloads the selected file from the pinned Facebook repository into `pretrained_models/deformer/<revision>/`. Allow about 2.1 GB for all four files. The worker takes a per-file lock, verifies length and SHA-256, then atomically renames a temporary file. Cache hits are rechecked. If verification fails, move only the reported corrupt file aside and retry online. Restrict write access to the cache. Nothing needs to upload the source recording.
@@ -48,7 +56,7 @@ Set environment values before recreating the worker. Use `DEFORMER_OFFLINE=1` to
 
 ## Mix and download
 
-Choose a static or dynamic mix, then DeFormer, checkpoint, output mode and format. The original slot order is drums, bass, vocals, piano, acoustic guitar, electric guitar, wind, pitched percussion, keys, sitar, sound effects and strings.
+Choose a static or dynamic mix, then DeFormer, checkpoint, output mode and format. The badges below the mode buttons show the instruments the model will return. The original slot order is drums, bass, vocals, piano, acoustic guitar, electric guitar, wind, pitched percussion, keys, sitar, sound effects and strings.
 
 * Four outputs keep vocals, drums and bass, with every other slot summed into Other.
 * Six outputs additionally keep piano and sum both guitars into Guitar. Other contains wind through strings.
