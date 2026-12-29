@@ -1,3 +1,5 @@
+import { DeformerOptions } from './MusicParts';
+
 export type SeparatorFamily = 'deformer' | 'spleeter' | 'd3net' | 'xumx' | 'demucs' | 'bs_roformer';
 
 export type Separator =
@@ -91,3 +93,30 @@ export const isDemucsOrTasnet = (separator: Separator): boolean => {
     separator === 'light_extra'
   );
 };
+
+const deformerCheckpointLabels: Record<DeformerOptions['checkpoint'], string> = {
+  s: 'S',
+  m: 'M',
+  paper: 'Paper',
+  paper_adv: 'Paper Adv',
+};
+
+export function getMixModelPresentation(mix: {
+  separator: Separator;
+  separator_args?: Partial<DeformerOptions>;
+  extra_info: string[];
+}): { label: string; details: string[] } {
+  const { separator, separator_args: options, extra_info: info } = mix;
+  const label = separatorLabelMap[separator];
+  if (separator !== 'deformer') {
+    return { label, details: info };
+  }
+
+  const checkpoint = options?.checkpoint && deformerCheckpointLabels[options.checkpoint];
+  const variant = checkpoint && options?.mode ? `${label} ${checkpoint} ${options.mode}-stem` : label;
+  const format = info[0];
+  return {
+    label: options?.lowmem ? `${variant} · LowMem` : variant,
+    details: format ? [format.endsWith(' kbps') ? 'MP3' : format] : [],
+  };
+}
