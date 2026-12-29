@@ -29,7 +29,9 @@ def main():
     parser.add_argument('--reference', type=Path, help='Compare with .npy on either device, create missing CPU reference')
     parser.add_argument('--save-output', type=Path, help='Write private raw outputs from either backend')
     parser.add_argument('--lowmem', action='store_true', help='Use optional ZFTurbo DeFormerLowMem')
-    parser.add_argument('--profile', action='store_true', help='Instrument the first pass only')
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument('--profile', action='store_true', help='Instrument the first pass only')
+    profiles.add_argument('--operator-profile', action='store_true', help='Detailed memory and dispatch on short probes')
     parser.add_argument('--threads', type=int)
     parser.add_argument('--truth', type=Path, help='Aligned native ground truth in reference order')
     from .performance import ATTENTION, PRECISIONS
@@ -42,7 +44,15 @@ def main():
     parser.add_argument('--slots', type=int)
     parser.add_argument('--attention-rows', type=int)
     parser.add_argument('--mlp-rows', type=int, help='Independent positions per joint MLP call')
+    parser.add_argument('--tuning-file', type=Path, help='Read a private ROCm TunableOp CSV, no online tuning')
+    parser.add_argument('--compile', choices=('ff', 'transformer', 'fusion', 'bottleneck'))
     args = parser.parse_args()
+    if args.compile and (args.profile or args.operator_profile):
+        parser.error('Profile and compile in separate runs to avoid tracing instrumentation')
+    if args.compile and not (args.model.startswith('deformer_') or args.model == 'bs_roformer_6s'):
+        parser.error('Compilation probes require DeFormer or BS-RoFormer')
+    if args.compile and args.lowmem and args.compile == 'bottleneck':
+        parser.error('ZFTurbo bypasses the original bottleneck forward')
     family = 'DEFORMER' if args.model.startswith('deformer_') else 'BS_ROFORMER'
     if args.batch_size is not None:
         if family != 'DEFORMER' and args.model != 'bs_roformer_6s':
@@ -99,6 +109,12 @@ def main():
             torch.cuda.synchronize()
         return time.perf_counter()
 
+    tuning = None
+    if args.tuning_file:
+        if device != 'rocm':
+            parser.error('TunableOp replay requires the ROCm worker')
+        from .tuning import replay_tuning
+        tuning = replay_tuning(args.tuning_file)
     if gpu:
         torch.cuda.reset_peak_memory_stats()
 
@@ -111,11 +127,21 @@ def main():
         model_id = 'deformer'
     separator = get_separator(model_id, options, 0, not gpu)
     mode = getattr(separator, 'performance', None)
+    if getattr(separator, 'compile', 'off') != 'off':
+        parser.error('Unset BS_ROFORMER_COMPILE and use --compile for isolated measurements')
     if mode:
         options.update(attention=mode.attention, rotary=mode.rotary)
+        if args.compile and (mode.attention == 'tiled' or
+                             (mode.attention == 'auto' and mode.precision != 'fp32' and device == 'rocm')):
+            parser.error('Use native SDPA for Inductor trials, separately from tiled attention')
     start = clock()
     model = separator.load() if model_id == 'deformer' else separator.get_model()
     loaded = clock()
+    compilation = {}
+    if args.compile:
+        from .compilation import prepare
+        compilation = prepare(model.model if model_id == 'deformer' else model, args.compile)
+    prepared = clock()
     if model_id == 'deformer':
         options.update(attention_rows=getattr(model.model, 'attention_chunk_rows', separator.rows),
                        mlp_rows=separator.mlp_tokens, slots=getattr(model.model, 'slots_per_decode', None),
@@ -157,13 +183,27 @@ def main():
 
     profile = {}
     tracing = nullcontext()
-    if args.profile:
+    if args.operator_profile:
+        from .profiling import profile_operators
+        tracing = profile_operators(profile)
+    elif args.profile:
         from .profiling import profile_window
         tracing = profile_window(model.model if model_id == 'deformer' else model, gpu, profile)
+    windows = []
+
+    def count_windows(module, inputs):
+        windows.append(inputs[0].shape[0])
+
+    counter = nullcontext()
+    if native:
+        network = model.model if model_id == 'deformer' else model
+        counter = network.register_forward_pre_hook(count_windows)
     decoded = clock()
-    with tracing:
+    with counter, tracing:
         values = infer()
     first = clock()
+    if compilation:
+        compilation['first_graphs'] = len(compilation['backend_s'])
     with tempfile.TemporaryDirectory() as tmp:
         for i, value in enumerate(values):
             if value.shape != wave.shape or not torch.isfinite(value).all():
@@ -183,12 +223,18 @@ def main():
             raise RuntimeError('Invalid timed model output')
         if i < args.runs - 1:
             del values
+    if compilation:
+        from .compilation import summarize
+        summarize(compilation)
     duration = wave.size(-1) / 44100
     median = statistics.median(timings) if timings else None
     report = dict(model=args.model, options=options, runtime=torch.__version__, backend=device,
                   gpu=torch.cuda.get_device_name() if gpu else None, precision=mode.precision.upper() if mode else 'FP32',
-                  profile=profile, threads=torch.get_num_threads(),
-                  decode_s=decoded-loaded, first_s=first-decoded, validate_encode_s=end-first,
+                  profile=profile, tuning=tuning, threads=torch.get_num_threads(), compilation=compilation,
+                  windows=sum(windows) or None, batches=len(windows) or None,
+                  warm_per_window_s=median/sum(windows) if windows and timings else None,
+                  setup_s=prepared-loaded, decode_s=decoded-prepared, first_s=first-decoded,
+                  validate_encode_s=end-first,
                   frames=wave.size(-1), channels=2, stems=len(values), duration_s=duration,
                   load_s=loaded-start, decode_and_first_inference_s=first-loaded,
                   inference_s=timings, median_s=median, end_to_end_s=end-start, rtf=median/duration if timings else None,

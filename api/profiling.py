@@ -86,6 +86,24 @@ def profile_window(model, gpu, report):
                   qkv=[dict(layout=k, calls=v) for k, v in layouts.items()])
 
 
+@contextmanager
+def profile_operators(report):
+    """PyTorch operator costs for short probes. Never serialize audio or traces."""
+    import torch
+
+    with torch.profiler.profile(profile_memory=True) as profiler:
+        yield
+    result = {}
+    for event in profiler.key_averages():
+        key = event.key
+        if key.startswith(('aten::', 'hip', 'cuda', 'triton_')):
+            result[key] = dict(calls=event.count, host_us=event.self_cpu_time_total,
+                               device_us=event.self_device_time_total,
+                               host_bytes=event.self_cpu_memory_usage,
+                               device_bytes=event.self_device_memory_usage)
+    report['operators'] = result
+
+
 def kernel_names(profiler):
     """Retain executed operators and kernel symbols, never profiler tensor contents."""
     return sorted({event.name for event in profiler.events()
