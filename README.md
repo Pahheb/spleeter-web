@@ -62,6 +62,8 @@ The app uses [Django](https://www.djangoproject.com/) for the backend API and [R
 <img src="./screenshots/mixer.png" width="80%">
 
 ## Getting started with Docker
+
+See [AMD ROCm setup and benchmarks](docs/rocm.md) for the opt-in Linux worker, device checks and CPU fallback.
 ### Requirements
 * 4 GB+ of memory (source separation is memory-intensive)
 * [Docker](https://www.docker.com/) and [Docker Compose](https://docs.docker.com/compose/install/)
