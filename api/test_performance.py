@@ -50,6 +50,37 @@ class PerformanceTests(TestCase):
             with Inference(attention='ck').kernels('cpu'):
                 pass
 
+    def test_tiled_policy_keeps_cpu_and_masks_native(self):
+        import torch
+        from .separators.attention_policy import TiledAttention
+        q = torch.randn(1, 2, 67, 64)
+        call = torch.nn.functional.scaled_dot_product_attention
+        kwargs = dict(attn_mask=torch.randn(67, 67), scale=.2)
+        reference = call(q, q, q, **kwargs)
+        with torch.inference_mode(), TiledAttention() as policy:
+            torch.testing.assert_close(call(q, q, q, **kwargs), reference)
+        self.assertEqual((policy.calls, policy.fallbacks), (0, 1))
+
+    @skipUnless(os.getenv('TILED_HIP_TESTS') == '1', 'requires ROCm with Triton')
+    def test_tiled_hip(self):
+        import torch
+        from torch.nn.attention import sdpa_kernel, SDPBackend
+        from .separators.attention_policy import TiledAttention
+        torch.manual_seed(123)
+        call = torch.nn.functional.scaled_dot_product_attention
+        for dtype in (torch.float16, torch.bfloat16):
+            for length in (62, 348, 1101, 2088, 2232):
+                parts = torch.randn(2, length, 3, 4, 64, dtype=dtype, device='cuda')
+                q, k, v = parts.permute(2, 0, 3, 1, 4)
+                q, k = q.contiguous(), k.contiguous()
+                with torch.inference_mode(), torch.autocast('cuda', dtype), sdpa_kernel(SDPBackend.MATH):
+                    reference = call(q, k, v)
+                    with TiledAttention() as policy:
+                        actual = call(q, k, v)
+                    self.assertEqual(policy.calls, 1)
+                    self.assertEqual(actual.dtype, dtype)
+                    torch.testing.assert_close(actual, reference, rtol=.01, atol=.008 if dtype == torch.bfloat16 else .001)
+
     def test_profile(self):
         import torch
         from .profiling import profile_window

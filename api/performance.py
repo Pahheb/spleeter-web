@@ -5,7 +5,7 @@ import logging
 import os
 
 LOG = logging.getLogger(__name__)
-ATTENTION = ('reference', 'auto', 'math', 'flash', 'efficient', 'aotriton', 'ck')
+ATTENTION = ('reference', 'auto', 'math', 'flash', 'efficient', 'aotriton', 'ck', 'tiled')
 PRECISIONS = ('fp32', 'bf16', 'fp16')
 
 
@@ -45,6 +45,15 @@ class Inference:
         if name == 'reference':
             name = 'math' if hip else 'auto'
         LOG.info('Body precision=%s SDPA policy=%s', self.precision, name)
+        if name == 'tiled':
+            if not hip or self.precision == 'fp32':
+                raise ValueError('Tiled attention requires a mixed-precision ROCm worker')
+            from .separators.attention_policy import TiledAttention
+            policy = TiledAttention()
+            with sdpa_kernel(SDPBackend.MATH), policy:
+                yield
+            LOG.warning('Tiled SDPA calls=%d math fallbacks=%d', policy.calls, policy.fallbacks)
+            return
         previous = None
         if name in ('ck', 'aotriton'):
             if not hip or not hasattr(torch.backends.cuda, 'preferred_rocm_fa_library'):
