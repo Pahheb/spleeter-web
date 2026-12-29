@@ -1,7 +1,7 @@
 import os
 from types import SimpleNamespace
-from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest import TestCase, skipUnless
+from unittest.mock import MagicMock, Mock, patch
 
 from .devices import backend, requested, resolve
 
@@ -54,3 +54,37 @@ class DeviceTests(TestCase):
             self.assertEqual(requested('hdemucs_mmi', True), 'rocm')
             with self.assertRaisesRegex(ValueError, 'Estimator'):
                 requested('spleeter', True)
+
+
+@skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires local ML runtimes')
+class ModelAudioTests(TestCase):
+    def test_spectral_input_and_accumulation(self):
+        import numpy as np
+        from .separators.bs_roformer_separator import BSRoformerSeparator
+
+        separator = BSRoformerSeparator(cpu_separation=True)
+        separator.config = SimpleNamespace(
+            model=SimpleNamespace(stereo=True, stft_hop_length=4),
+            inference=SimpleNamespace(dim_t=9, num_overlap=2, batch_size=1),
+            training=SimpleNamespace(instruments=['vocals', 'other']))
+
+        def identity(batch):
+            self.assertEqual(batch.shape[1], 2)
+            return batch[:, None].expand(-1, 2, -1, -1)
+
+        mono = np.linspace(-0.2, 0.2, 14, dtype=np.float32)
+        stereo = np.stack((mono, -mono))
+        for data in (mono, mono[None], stereo, np.tile(stereo, (1, 5))):
+            output = separator.demix(data, identity)
+            for result in output.values():
+                np.testing.assert_allclose(result, np.broadcast_to(data, (2, data.shape[-1])), atol=1e-6)
+
+    def test_demucs_silence(self):
+        import torch
+        from .separators.demucs_separator import DemucsSeparator
+        separator = DemucsSeparator()
+        with patch('api.separators.demucs_separator.apply_model') as apply:
+            apply.return_value = torch.zeros(1, 4, 2, 100)
+            result = separator.infer(Mock(), torch.zeros(2, 100))
+            self.assertTrue(torch.isfinite(apply.call_args.args[1]).all())
+            self.assertTrue(torch.isfinite(result).all())

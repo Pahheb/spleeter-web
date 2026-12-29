@@ -84,3 +84,5 @@ done
 ```
 
 The CPU run refuses to overwrite a reference. Use the same input, model, options and precision for both runs. Compare JSON records for load time, first pass including decode, warm median, real-time factor, wall time through float WAV encoding, maximum process RSS and peak allocated/reserved GPU bytes. The device probe, application startup and queue wait are outside the measured interval. GPU timing synchronizes explicitly. Lower real-time factors are better. Divide CPU median by GPU median for speedup. Inspect per-stem errors and finite checks alongside speed. Keep all raw arrays private because they contain reconstructible audio.
+
+For local synthetic operator tests in a worker environment, run `SEPARATION_AUDIO_TESTS=1 python3.11 manage.py test api.test_devices`. These cover silent Demucs input, mono duplication and overlapping stereo segments without downloading weights.

@@ -189,8 +189,17 @@ class BSRoformerSeparator:
         fade_size = C // 10
         batch_size = self.config.inference.batch_size
         
-        # Convert to tensor
+        # FFmpeg preserves mono on file input. The released checkpoint expects
+        # stereo even for a single-channel source. Keep stereo samples unchanged.
         mix_tensor = torch.tensor(mix, dtype=torch.float32)
+        if mix_tensor.ndim == 1:
+            mix_tensor = mix_tensor.unsqueeze(0)
+        if mix_tensor.ndim != 2 or mix_tensor.shape[0] not in (1, 2) or not mix_tensor.shape[1]:
+            raise ValueError('BS-RoFormer requires non-empty mono or stereo audio')
+        if self.config.model.stereo and mix_tensor.shape[0] == 1:
+            mix_tensor = mix_tensor.expand(2, -1)
+        elif not self.config.model.stereo and mix_tensor.shape[0] == 2:
+            mix_tensor = mix_tensor.mean(dim=0, keepdim=True)
         length_init = mix_tensor.shape[-1]
         
         # Padding for border effects
