@@ -5,12 +5,14 @@ import numpy as np
 
 
 def compare(actual, reference, truth=None):
-    if actual.shape != reference.shape or actual.ndim != 2:
+    if actual.shape != reference.shape or actual.ndim != 2 or not actual.size:
         raise ValueError('Reference shape mismatch')
     if not np.isfinite(actual).all() or not np.isfinite(reference).all():
         raise ValueError('Non-finite samples')
     # Bound temporary spectral arrays even for a long recording.
-    signal = error = spectral = spectral_error = absolute = peak = 0.
+    signal = error = spectral = spectral_error = absolute = peak = step = 0.
+    previous = None
+    dc = np.zeros(actual.shape[0], dtype='float64')
     window = np.hanning(2048)
     for start in range(0, actual.shape[-1], 2048 * 64):
         block = slice(start, start + 2048 * 64)
@@ -18,6 +20,12 @@ def compare(actual, reference, truth=None):
         test = actual[:, block].astype('float64')
         diff = test - ref
         peak = max(peak, abs(diff).max())
+        # Check for discontinuities in the residual, including block boundaries.
+        if previous is not None:
+            step = max(step, abs(diff[:, 0] - previous).max())
+        step = max(step, abs(np.diff(diff, axis=-1)).max(initial=0.))
+        previous = diff[:, -1].copy()
+        dc += diff.sum(axis=-1)
         signal += np.sum(ref ** 2)
         error += np.sum(diff ** 2)
         absolute += np.sum(abs(diff))
@@ -30,6 +38,8 @@ def compare(actual, reference, truth=None):
         spectral += np.sum(mag ** 2)
         spectral_error += np.sum((spectrum(test) - mag) ** 2)
     result = dict(max_abs=float(peak), mae=absolute / actual.size,
+                  max_error_step=float(step), max_dc_error=float(abs(dc).max() / actual.shape[1]),
+                  reference_rms=math.sqrt(signal / actual.size),
                   rms=math.sqrt(error / actual.size),
                   relative_l2=math.sqrt(error / max(signal, 1e-24)),
                   spectral_l2=math.sqrt(spectral_error / max(spectral, 1e-24)),

@@ -92,6 +92,13 @@ class PerformanceTests(TestCase):
         same = compare(ref, ref)
         self.assertEqual(same['max_abs'], 0)
         self.assertEqual(same['spectral_l2'], 0)
+        self.assertEqual(same['max_error_step'], 0)
+        changed = np.zeros_like(ref)
+        changed[0, 2048 * 64:] = .5
+        jump = compare(changed, np.zeros_like(ref))
+        self.assertEqual(jump['max_error_step'], .5)
+        self.assertAlmostEqual(jump['max_dc_error'], changed[0].mean(), places=6)
+        self.assertEqual(jump['reference_rms'], 0)
         self.assertIsNone(same['ser_db'])
         half = compare(ref * .5, ref, ref)
         self.assertAlmostEqual(half['relative_l2'], .5)
