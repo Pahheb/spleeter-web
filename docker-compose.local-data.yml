@@ -3,14 +3,14 @@ services:
   nginx:
     volumes:
       - "${SPL_DATA_DIR:?Set SPL_DATA_DIR}/nginx/templates:/etc/nginx/templates"
-      - "${SPL_DATA_DIR}/media:/webapp/media"
+      - "${SPL_MEDIA_DIR:-${SPL_DATA_DIR}/media}:/webapp/media"
   api:
     depends_on:
       frontend:
         condition: service_completed_successfully
     volumes:
-      - "${SPL_DATA_DIR}/media:/webapp/media"
+      - "${SPL_MEDIA_DIR:-${SPL_DATA_DIR}/media}:/webapp/media"
   celery-fast: &media
     volumes:
-      - "${SPL_DATA_DIR}/media:/webapp/media"
+      - "${SPL_MEDIA_DIR:-${SPL_DATA_DIR}/media}:/webapp/media"
   celery-slow: *media

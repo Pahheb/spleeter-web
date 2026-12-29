@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Existing libraries only. Never stop a running source or replace its database.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+fail() { echo "$*" >&2; exit 1; }
+[[ $# == 2 ]] || fail "Usage: scripts/library cpu|cuda|rocm build|check|prepare|up|ps|stop"
+backend=$1
+action=$2
+case "$backend" in cpu|cuda|rocm) ;; *) fail "Unknown backend" ;; esac
+source_project=${SPL_SOURCE_PROJECT:-spleeter-web}
+extra=${SPL_EXTRA_PROJECT:-}
+export SPL_PROJECT=${SPL_PROJECT:-spleeter-library}
+export LOCAL_TAG=${LOCAL_TAG:-local-$(git rev-parse --short HEAD)}
+export SPL_DATA_DIR=${SPL_DATA_DIR:-${XDG_DATA_HOME:-"$HOME/.local/share"}/"$SPL_PROJECT"}
+for project in "$source_project" "$SPL_PROJECT" ${extra:+"$extra"}; do
+    [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail "Invalid project name"
+done
+[[ "$SPL_PROJECT" != "$source_project" && "$SPL_PROJECT" != "$extra" && "$extra" != "$source_project" ]] ||
+    fail "Use three separate projects"
+image="spleeter-local/backend:$LOCAL_TAG"
+target="${SPL_PROJECT}_sqlite-data"
+
+# Use the actual API mounts, including a non-default host media location.
+read_source() {
+    local project=$1 id
+    id=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=api)
+    [[ -n "$id" && "$id" != *$'\n'* ]] || fail "Expected one API container for $project"
+    media=$(docker inspect -f '{{range .Mounts}}{{if and (eq .Destination "/webapp/media") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$id")
+    db=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/webapp/sqlite"}}{{.Name}}{{end}}{{end}}' "$id")
+    [[ -d "$media" && -n "$db" && "$db" != "$target" ]] || fail "Expected local media and a separate SQLite volume"
+    docker volume inspect "$db" >/dev/null
+}
+
+require_parked() {
+    local project=$1 ids policies
+    local -a containers
+    ids=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
+    [[ -n "$ids" ]] || fail "Source project missing"
+    mapfile -t containers <<<"$ids"
+    policies=$(docker inspect -f '{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}' "${containers[@]}")
+    if grep -Eq '^true | always$' <<<"$policies"; then
+        fail "Drain and park $project first. See docs/self-hosted.md."
+    fi
+}
+
+read_source "$source_project"
+export SPL_MEDIA_DIR="$media"
+primary_db=$db
+compose() { scripts/local-compose "$backend" "$@"; }
+case "$action" in
+    build)
+        scripts/local-compose init
+        compose pull redis
+        compose build api celery-slow frontend nginx
+        exit ;;
+    stop|ps) compose "$action"; exit ;;
+    check|prepare|up) ;;
+    *) fail "Unknown library action" ;;
+esac
+if [[ "$action" != check ]]; then
+    require_parked "$source_project"
+    if [[ -n "$extra" ]]; then require_parked "$extra"; fi
+fi
+if [[ "$action" == up ]]; then
+    docker volume inspect "$target" >/dev/null
+    docker run --rm --network none --mount "type=volume,source=$target,target=/db,readonly" \
+        --entrypoint test "$image" -s /db/spleeter-web.sqlite3
+    compose up -d --no-build --pull never
+    exit
+fi
+mounts=(--mount "type=volume,source=$primary_db,target=/library/sqlite,readonly")
+if [[ -n "$extra" ]]; then
+    read_source "$extra"
+    [[ "$media" != "$SPL_MEDIA_DIR" && "$primary_db" != "$db" ]] || fail "Expected independent libraries"
+    mounts+=(--mount "type=volume,source=$db,target=/extra/sqlite,readonly"
+             --mount "type=bind,source=$media,target=/extra/media,readonly")
+fi
+if [[ "$action" == prepare ]]; then
+    if docker volume inspect "$target" >/dev/null 2>&1 ||
+        [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$SPL_PROJECT")" ]]; then
+        fail "Destination exists. Refusing to replace an existing library."
+    fi
+    scripts/local-compose init
+    compose create --no-build --pull never
+    docker volume inspect "$target" >/dev/null
+    mounts+=(--mount "type=volume,source=$target,target=/destination"
+             --mount "type=bind,source=$SPL_MEDIA_DIR,target=/library/media")
+else
+    mounts+=(--mount "type=bind,source=$SPL_MEDIA_DIR,target=/library/media,readonly")
+fi
+docker run --rm --network none --tmpfs /tmp -e DJANGO_SETTINGS_MODULE=django_react.settings_docker \
+    "${mounts[@]}" --entrypoint python3.11 "$image" -m scripts.prepare_library "$action"

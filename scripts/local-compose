@@ -4,15 +4,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 project=${SPL_PROJECT:-spleeter-preview}
 export SPL_DATA_DIR=${SPL_DATA_DIR:-${XDG_DATA_HOME:-"$HOME/.local/share"}/"$project"}
-[[ "$SPL_DATA_DIR" == /* ]] || { echo "Use an absolute SPL_DATA_DIR" >&2; exit 2; }
+export SPL_MEDIA_DIR=${SPL_MEDIA_DIR:-"$SPL_DATA_DIR/media"}
+[[ "$SPL_DATA_DIR" == /* && "$SPL_MEDIA_DIR" == /* ]] || { echo "Use an absolute SPL_DATA_DIR" >&2; exit 2; }
 if [[ ${1:-} == init ]]; then
-    mkdir -p "$SPL_DATA_DIR/media" "$SPL_DATA_DIR/nginx"
+    mkdir -p "$SPL_MEDIA_DIR" "$SPL_DATA_DIR/nginx"
     if [[ ! -e "$SPL_DATA_DIR/nginx/templates" ]]; then
         cp -R nginx/templates "$SPL_DATA_DIR/nginx/"
     fi
     exit 0
 fi
-if [[ $# -lt 2 || ! -d "$SPL_DATA_DIR/nginx/templates" || ! -d "$SPL_DATA_DIR/media" ]]; then
+if [[ $# -lt 2 || ! -d "$SPL_DATA_DIR/nginx/templates" || ! -d "$SPL_MEDIA_DIR" ]]; then
     echo "Run scripts/local-compose init, then scripts/local-compose cpu|rocm|cuda COMPOSE_COMMAND ..." >&2
     exit 2
 fi
