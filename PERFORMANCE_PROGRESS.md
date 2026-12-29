@@ -17,3 +17,9 @@ Local resume from the performance worktree: private files in `../perfdata`. Insp
 Verified isolated ROCm worker on the Radeon 780M with PyTorch 2.15.0+rocm10.2.0. BS 6 at 5ec94e6, 4 s private excerpt, batch 1, overlap factor 2, 1101 frames. Load 1.872 s, decode + first 13.961 s, end-to-end 16.042 s, warm 13.637 s, peak GPU allocation 6800.65 MiB, RSS 3447 MiB. All six finite stereo outputs saved privately. HIP reported missing CK grouped convolution library and system tuning DB. The first run could not create the JIT kernel directory. Created the private parent for future runs. Monitor in ../perfdata/monitor.log samples every 2 s.
 
 Next: s0 on the frozen API via /bench/profile_model.py (first pass instrumented, warm untouched), then probe recorded SDPA shapes. Keep first-run instrumentation separate from throughput claims.
+
+## Component diagnostics (initial progress 9b519b0)
+
+First S pass in the frozen worker, 13,160 nested stream event intervals, 145.05 s including cold kernels. Exclusive SDPA 54.42 s, Linear 39.59, ConvTranspose2d 19.58, Conv2d 10.67, Conv1d 4.42, rotary 7.07, norms 4.47. Inclusive decoder 42.19 s, joint bottleneck 87.35, feed-forward 21.90. Check the warm pass separately. The hot APU briefly reached 100 C. A private guard now pauses *only* disposable perf-780 containers at 98 C and logs pause/resume times in guard.log. Do not mix paused times with unpaused samples.
+
+Implemented --profile, --threads, --runs 0, FP32 reference comparison on both devices, per-stem errors, bounded spectral comparison, optional aligned SI-SDR. Two synthetic tests passed offline. Real layout replay in scripts/profile_sdpa.py; use a separate invocation with --external-profiler under rocprofv3. Next inspect bsprof, attn and roctrace logs before selecting backends. Runtime is HIP 7.17.26434, Triton 3.9.0. No new packages.

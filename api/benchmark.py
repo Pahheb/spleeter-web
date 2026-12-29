@@ -1,5 +1,6 @@
-"""Opt-in local FP32 benchmark. Raw reference arrays must stay outside the repository."""
+"""Opt-in local benchmark. Raw reference arrays must stay outside the repository."""
 import argparse
+from contextlib import nullcontext
 import json
 from importlib.util import find_spec
 import os
@@ -25,22 +26,36 @@ def main():
     parser.add_argument('--device', choices=['cpu', 'rocm', 'cuda'], default='cpu')
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--shifts', type=int, default=0)
-    parser.add_argument('--reference', type=Path, help='Private .npy reference written on CPU, read on GPU')
+    parser.add_argument('--reference', type=Path, help='Compare with .npy on either device, create missing CPU reference')
     parser.add_argument('--save-output', type=Path, help='Write private raw outputs from either backend')
     parser.add_argument('--lowmem', action='store_true', help='Use optional ZFTurbo DeFormerLowMem')
+    parser.add_argument('--profile', action='store_true', help='Instrument the first pass only')
+    parser.add_argument('--threads', type=int)
+    parser.add_argument('--truth', type=Path, help='Aligned native ground truth in reference order')
     args = parser.parse_args()
+    if args.threads is not None:
+        if args.threads < 1:
+            parser.error('Threads must be positive')
+        for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
+            os.environ[key] = str(args.threads)
+    if args.truth and not args.reference:
+        parser.error('Ground truth requires a matching reference')
+    if args.reference and not args.reference.exists() and (args.device != 'cpu' or args.truth):
+        parser.error('Missing reference')
     if args.lowmem and not args.model.startswith('deformer_'):
         parser.error('--lowmem requires a DeFormer checkpoint')
     if args.shifts < 0:
         parser.error('Shifts cannot be negative')
-    if args.runs < 1:
-        parser.error('At least one run required')
+    if args.runs < 0:
+        parser.error('Use zero for first-pass only')
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'django_react.settings')
     import django
     django.setup()
     import torch
     from .devices import resolve
     from .tasks import get_separator
+    if args.threads:
+        torch.set_num_threads(args.threads)
     device = resolve(args.device)
     gpu = device != 'cpu'
 
@@ -88,7 +103,14 @@ def main():
             return [torch.from_numpy(x) for x in separator.demix(wave.numpy(), model).values()]
         return list(separator.infer(model, wave))
 
-    values = infer()
+    profile = {}
+    tracing = nullcontext()
+    if args.profile:
+        from .profiling import profile_window
+        tracing = profile_window(model.model if model_id == 'deformer' else model, gpu, profile)
+    decoded = clock()
+    with tracing:
+        values = infer()
     first = clock()
     with tempfile.TemporaryDirectory() as tmp:
         for i, value in enumerate(values):
@@ -98,7 +120,8 @@ def main():
                             '-i', '-', '-c:a', 'pcm_f32le', str(Path(tmp, f'{i}.wav'))],
                            input=value.T.contiguous().numpy().tobytes(), check=True)
     end = clock()
-    del values
+    if args.runs:
+        del values
     timings = []
     for i in range(args.runs):
         t = clock()
@@ -109,12 +132,14 @@ def main():
         if i < args.runs - 1:
             del values
     duration = wave.size(-1) / 44100
-    median = statistics.median(timings)
+    median = statistics.median(timings) if timings else None
     report = dict(model=args.model, options=options, runtime=torch.__version__, backend=device,
                   gpu=torch.cuda.get_device_name() if gpu else None, precision='FP32',
+                  profile=profile, threads=torch.get_num_threads(),
+                  decode_s=decoded-loaded, first_s=first-decoded, validate_encode_s=end-first,
                   frames=wave.size(-1), channels=2, stems=len(values), duration_s=duration,
                   load_s=loaded-start, decode_and_first_inference_s=first-loaded,
-                  inference_s=timings, median_s=median, end_to_end_s=end-start, rtf=median/duration,
+                  inference_s=timings, median_s=median, end_to_end_s=end-start, rtf=median/duration if timings else None,
                   peak_allocated_bytes=torch.cuda.max_memory_allocated() if gpu else None,
                   peak_reserved_bytes=torch.cuda.max_memory_reserved() if gpu else None,
                   host_max_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
@@ -125,17 +150,16 @@ def main():
         with args.save_output.open('xb') as handle:
             np.save(handle, np.stack([v.numpy() for v in values]), allow_pickle=False)
     if args.reference:
-        if gpu:
+        if args.reference.exists():
+            from .quality import compare
             ref = np.load(args.reference, mmap_mode='r', allow_pickle=False)
             if ref.shape != (len(values), *wave.shape):
                 raise ValueError('Reference shape mismatch')
-            errors = []
-            for value, baseline in zip(values, ref):
-                diff = value.numpy() - baseline
-                errors.append(dict(max_abs=float(np.max(np.abs(diff))), mae=float(np.mean(np.abs(diff))),
-                                   rms=float(np.sqrt(np.mean(diff**2))),
-                                   relative_l2=float(np.linalg.norm(diff)/max(np.linalg.norm(baseline), 1e-12))))
-            report['differences'] = errors
+            truth = np.load(args.truth, mmap_mode='r', allow_pickle=False) if args.truth else None
+            if truth is not None and truth.shape != ref.shape:
+                raise ValueError('Truth shape mismatch')
+            report['differences'] = [compare(value.numpy(), ref[i], truth[i] if truth is not None else None)
+                                     for i, value in enumerate(values)]
         else:
             with args.reference.open('xb') as handle:
                 np.save(handle, np.stack([v.numpy() for v in values]), allow_pickle=False)

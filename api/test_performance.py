@@ -1,0 +1,38 @@
+"""Synthetic performance regressions, without network, GPU or model files."""
+import os
+from unittest import TestCase, skipUnless
+
+
+@skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires worker libraries')
+class PerformanceTests(TestCase):
+    def test_quality(self):
+        import numpy as np
+        from .quality import compare
+        ref = np.random.default_rng(42).standard_normal((2, 135701)).astype('float32')
+        same = compare(ref, ref)
+        self.assertEqual(same['max_abs'], 0)
+        self.assertEqual(same['spectral_l2'], 0)
+        self.assertIsNone(same['ser_db'])
+        half = compare(ref * .5, ref, ref)
+        self.assertAlmostEqual(half['relative_l2'], .5)
+        self.assertAlmostEqual(half['spectral_l2'], .5)
+        self.assertAlmostEqual(half['ser_db'], 6.0206, places=4)
+        self.assertEqual(compare(ref * 0, ref * 0)['rms'], 0.)
+        with self.assertRaises(ValueError):
+            compare(ref[:, :-1], ref)
+        ref[0, 0] = np.nan
+        with self.assertRaises(ValueError):
+            compare(ref, ref)
+
+    def test_profile(self):
+        import torch
+        from .profiling import profile_window
+        layer = torch.nn.Linear(8, 8).eval()
+        original = torch.nn.functional.scaled_dot_product_attention
+        stats = {}
+        with torch.inference_mode(), profile_window(layer, False, stats):
+            q = layer(torch.randn(1, 2, 4, 8))
+            torch.nn.functional.scaled_dot_product_attention(q, q, q)
+        self.assertAlmostEqual(sum(stats['exclusive_pct'].values()), 100)
+        self.assertEqual(stats['qkv'][0]['layout'][0][0], (1, 2, 4, 8))
+        self.assertIs(torch.nn.functional.scaled_dot_product_attention, original)
