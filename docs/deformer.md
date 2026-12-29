@@ -56,7 +56,7 @@ Set environment values before recreating the worker. Use `DEFORMER_OFFLINE=1` to
 
 ## Mix and download
 
-Choose a static or dynamic mix, then DeFormer, checkpoint, output mode and format. The badges below the mode buttons show the instruments the model will return. The original slot order is drums, bass, vocals, piano, acoustic guitar, electric guitar, wind, pitched percussion, keys, sitar, sound effects and strings.
+Choose a static or dynamic mix, then DeFormer, checkpoint, output mode and format. The mode buttons are labeled **4-stem**, **6-stem (guitar + piano)** and **12-stem (all)**. In a static mix, use the checkboxes to select which instruments to keep. Saved mixes display the checkpoint and mode, with a LowMem suffix when enabled. Hover over the model in an expanded song row to see the file format. The original slot order is drums, bass, vocals, piano, acoustic guitar, electric guitar, wind, pitched percussion, keys, sitar, sound effects and strings.
 
 * Four outputs keep vocals, drums and bass, with every other slot summed into Other.
 * Six outputs additionally keep piano and sum both guitars into Guitar. Other contains wind through strings.
