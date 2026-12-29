@@ -27,7 +27,10 @@ def main():
     parser.add_argument('--shifts', type=int, default=0)
     parser.add_argument('--reference', type=Path, help='Private .npy reference written on CPU, read on GPU')
     parser.add_argument('--save-output', type=Path, help='Write private raw outputs from either backend')
+    parser.add_argument('--lowmem', action='store_true', help='Use optional ZFTurbo DeFormerLowMem')
     args = parser.parse_args()
+    if args.lowmem and not args.model.startswith('deformer_'):
+        parser.error('--lowmem requires a DeFormer checkpoint')
     if args.shifts < 0:
         parser.error('Shifts cannot be negative')
     if args.runs < 1:
@@ -53,14 +56,16 @@ def main():
     options = {} if model_id == 'bs_roformer_6s' else dict(random_shifts=args.shifts)
     if model_id.startswith('deformer_'):
         options = dict(mode=12, overlap=0.5, checkpoint=model_id[len('deformer_'):])
+        if args.lowmem:
+            options['lowmem'] = True
         model_id = 'deformer'
     separator = get_separator(model_id, options, 0, not gpu)
     start = clock()
     model = separator.load() if model_id == 'deformer' else separator.get_model()
     loaded = clock()
     if model_id == 'deformer':
-        options.update(batch_size=separator.batch, low_memory=separator.low,
-                       slice_elements=separator.slice_elements)
+        options.update(batch_size=separator.batch, low_memory='zfturbo' if separator.zfturbo else separator.low,
+                       slice_elements=None if separator.zfturbo else separator.slice_elements)
     elif model_id == 'bs_roformer_6s':
         options.update(batch_size=int(separator.config.inference.batch_size),
                        overlap=int(separator.config.inference.num_overlap),

@@ -24,5 +24,9 @@ RUN curl -LsSf https://hf.co/cli/install.sh | bash
 COPY requirements*.txt .
 ARG INSTALL_DEFORMER=0
 RUN if [ "$INSTALL_DEFORMER" = 1 ]; then pip install -c requirements-rocm.txt -r requirements-deformer.txt; fi
+ARG INSTALL_DEFORMER_LOWMEM=0
+COPY scripts/install_deformer_lowmem.py scripts/
+RUN if [ "$INSTALL_DEFORMER_LOWMEM" = 1 ]; then test "$INSTALL_DEFORMER" = 1 && python3.11 scripts/install_deformer_lowmem.py; fi
+
 COPY . .
 ENTRYPOINT ["./celery-slow-entrypoint.sh"]
