@@ -3,6 +3,21 @@ import os
 from unittest import TestCase, skipUnless
 
 
+class SettingsTests(TestCase):
+    def test_isolated_settings(self):
+        from unittest.mock import patch
+        from .performance import Inference, positive
+        with patch.dict(os.environ, {'DEFORMER_PRECISION': 'bf16'}, clear=True):
+            self.assertEqual(Inference.read('DEFORMER').precision, 'bf16')
+            self.assertEqual(Inference.read('BS_ROFORMER'), Inference())
+            os.environ['DEFORMER_ATTENTION'] = 'bad'
+            with self.assertRaises(ValueError):
+                Inference.read('DEFORMER')
+            os.environ['SLOTS'] = '0'
+            with self.assertRaises(ValueError):
+                positive('SLOTS', 1)
+
+
 @skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires worker libraries')
 class PerformanceTests(TestCase):
     def test_quality(self):
@@ -23,6 +38,17 @@ class PerformanceTests(TestCase):
         ref[0, 0] = np.nan
         with self.assertRaises(ValueError):
             compare(ref, ref)
+
+    def test_backend_scope(self):
+        import torch
+        from .performance import Inference
+        state = torch.backends.cuda.flash_sdp_enabled()
+        with Inference(attention='math').kernels('cpu'):
+            self.assertFalse(torch.backends.cuda.flash_sdp_enabled())
+        self.assertEqual(torch.backends.cuda.flash_sdp_enabled(), state)
+        with self.assertRaises(ValueError):
+            with Inference(attention='ck').kernels('cpu'):
+                pass
 
     def test_profile(self):
         import torch

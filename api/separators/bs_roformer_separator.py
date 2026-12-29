@@ -13,6 +13,7 @@ from spleeter.audio.adapter import AudioAdapter
 from tqdm import tqdm
 
 from api.models import OutputFormat
+from api.performance import Inference
 from api.util import output_format_to_ext, is_output_format_lossy
 from .bs_roformer import BSRoformer
 
@@ -120,6 +121,7 @@ class BSRoformerSeparator:
         self.config_path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
         
         self.device = 'cpu' if cpu_separation else 'cuda'
+        self.performance = Inference.read('BS_ROFORMER')
         self.sample_rate = 44100
         self.batch_size = batch_size
         self.overlap = overlap
@@ -232,7 +234,7 @@ class BSRoformerSeparator:
             total_segments += 1
             pos += step
         
-        with torch.inference_mode():
+        with torch.inference_mode(), self.performance.kernels(device):
             req_shape = (S,) + tuple(mix_tensor.shape)
             result = torch.zeros(req_shape, dtype=torch.float32, device=accumulator)
             counter = torch.zeros(mix_tensor.shape[1], dtype=torch.float32, device=accumulator)
@@ -257,7 +259,10 @@ class BSRoformerSeparator:
                     # Process in batches
                     if len(batch_data) >= batch_size or (i >= mix_tensor.shape[1]):
                         arr = torch.stack(batch_data, dim=0)
-                        x = model(arr).float().to(accumulator)
+                        with self.performance.autocast(device):
+                            prediction = model(arr)
+                        x = prediction.float().to(accumulator)
+                        del prediction
                         
                         for j in range(len(batch_locations)):
                             start, l = batch_locations[j]

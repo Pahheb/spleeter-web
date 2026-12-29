@@ -32,7 +32,18 @@ def main():
     parser.add_argument('--profile', action='store_true', help='Instrument the first pass only')
     parser.add_argument('--threads', type=int)
     parser.add_argument('--truth', type=Path, help='Aligned native ground truth in reference order')
+    from .performance import ATTENTION, PRECISIONS
+    parser.add_argument('--attention', choices=ATTENTION)
+    parser.add_argument('--precision', choices=PRECISIONS)
     args = parser.parse_args()
+    family = 'DEFORMER' if args.model.startswith('deformer_') else 'BS_ROFORMER'
+    if args.precision or args.attention:
+        if family != 'DEFORMER' and args.model != 'bs_roformer_6s':
+            parser.error('Precision and attention settings require DeFormer or BS-RoFormer')
+        if args.precision:
+            os.environ[family + '_PRECISION'] = args.precision
+        if args.attention:
+            os.environ[family + '_ATTENTION'] = args.attention
     if args.threads is not None:
         if args.threads < 1:
             parser.error('Threads must be positive')
@@ -75,6 +86,9 @@ def main():
             options['lowmem'] = True
         model_id = 'deformer'
     separator = get_separator(model_id, options, 0, not gpu)
+    mode = getattr(separator, 'performance', None)
+    if mode:
+        options.update(attention=mode.attention)
     start = clock()
     model = separator.load() if model_id == 'deformer' else separator.get_model()
     loaded = clock()
@@ -134,7 +148,7 @@ def main():
     duration = wave.size(-1) / 44100
     median = statistics.median(timings) if timings else None
     report = dict(model=args.model, options=options, runtime=torch.__version__, backend=device,
-                  gpu=torch.cuda.get_device_name() if gpu else None, precision='FP32',
+                  gpu=torch.cuda.get_device_name() if gpu else None, precision=mode.precision.upper() if mode else 'FP32',
                   profile=profile, threads=torch.get_num_threads(),
                   decode_s=decoded-loaded, first_s=first-decoded, validate_encode_s=end-first,
                   frames=wave.size(-1), channels=2, stems=len(values), duration_s=duration,

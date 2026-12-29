@@ -50,7 +50,7 @@ class RMSNorm(Module):
         self.gamma = nn.Parameter(torch.ones(dim))
 
     def forward(self, x):
-        x = x.to(self.gamma.device)
+        x = x.to(self.gamma.device).float()
         return F.normalize(x, dim=-1) * self.scale * self.gamma
 
 
@@ -113,8 +113,10 @@ class Attention(Module):
         q, k, v = rearrange(self.to_qkv(x), 'b n (qkv h d) -> qkv b h n d', qkv=3, h=self.heads)
 
         if exists(self.rotary_embed):
-            q = self.rotary_embed.rotate_queries_or_keys(q)
-            k = self.rotary_embed.rotate_queries_or_keys(k)
+            # Build positions in FP32. BF16 rounds adjacent indices above 256
+            # to the same value in the rotary embedding library.
+            q = self.rotary_embed.rotate_queries_or_keys(q.float()).to(q.dtype)
+            k = self.rotary_embed.rotate_queries_or_keys(k.float()).to(k.dtype)
 
         out = self.attend(q, k, v)
 
@@ -538,7 +540,7 @@ class BSRoformer(Module):
         # complex number multiplication
 
         stft_repr = torch.view_as_complex(stft_repr)
-        mask = torch.view_as_complex(mask)
+        mask = torch.view_as_complex(mask.float())
 
         stft_repr = stft_repr * mask
 

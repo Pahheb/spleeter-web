@@ -11,6 +11,7 @@ from pathlib import Path
 import requests
 
 from api.stems import NATIVE, groups
+from api.performance import Inference, positive
 from api.util import output_format_to_ext
 
 LOG = logging.getLogger(__name__)
@@ -115,9 +116,8 @@ class DeformerSeparator:
         self.args = args
         self.device = device
         self.bitrate = bitrate
-        self.batch = int(os.getenv('DEFORMER_BATCH_SIZE', '1'))
-        if self.batch < 1:
-            raise ValueError('DEFORMER_BATCH_SIZE must be positive')
+        self.performance = Inference.read('DEFORMER')
+        self.batch = positive('DEFORMER_BATCH_SIZE', 1)
         self.zfturbo = args.get('lowmem', False)
         if self.zfturbo:
             self.batch = 1
@@ -139,27 +139,26 @@ class DeformerSeparator:
         # CUDA. Override only this job's instance, never global autocast state.
         if not callable(getattr(model, '_body_autocast', None)):
             raise RuntimeError('Unrecognized DeFormer precision API. Check the package revision.')
-        model._body_autocast = lambda x: nullcontext()
+        # For GPU BF16 keep the original upstream body context intact.
+        if self.performance.precision != 'bf16' or self.device == 'cpu':
+            model._body_autocast = lambda x: self.performance.autocast(x.device.type)
         # Bound independent activation rows, never trim the four-second context.
         default = 2 ** 22 if self.device == 'cuda' and torch.version.hip else MAX_ELEMENTS
         self.slice_elements = int(os.getenv('DEFORMER_SLICE_ELEMENTS') or default)
         if self.slice_elements < 1:
             raise ValueError('DEFORMER_SLICE_ELEMENTS must be positive')
         strategy = 'ZFTurbo DeFormerLowMem' if self.zfturbo else 'Meta'
-        LOG.warning('DeFormer %s, %s FP32 batch=%d overlap=%s slice_elements=%s', self.args['checkpoint'],
-                    strategy, self.batch, self.args['overlap'],
+        LOG.warning('DeFormer %s, %s %s batch=%d overlap=%s slice_elements=%s', self.args['checkpoint'],
+                    strategy, self.performance.precision, self.batch, self.args['overlap'],
                     self.slice_elements if self.low != '0' and not self.zfturbo else 'off')
         return Separator(model, batch_size=self.batch, overlap=self.args['overlap'])
 
     def infer(self, model, wave, rate):
         import torch
         from deformer.low_memory import low_memory
-        from torch.nn.attention import SDPBackend, sdpa_kernel
         sliced = self.low != '0' and not self.zfturbo
         slices = low_memory(model.model, self.slice_elements) if sliced else nullcontext()
-        math = self.device == 'cuda' and torch.version.hip
-        attention = sdpa_kernel(SDPBackend.MATH) if math else nullcontext()
-        with torch.inference_mode(), slices, attention:
+        with torch.inference_mode(), slices, self.performance.kernels(self.device):
             output = model.separate(wave, rate)
         if set(output) != set(NATIVE) or any(t.shape != (2, wave.size(-1)) for t in output.values()):
             raise ValueError('Unexpected number of DeFormer channels or frames')

@@ -15,8 +15,8 @@ from api.profiling import kernel_names
 
 def layouts(log):
     for line in log.read_text(errors='replace').splitlines():
-        if line.startswith('QKV '):
-            yield json.loads(line[4:])
+        if 'QKV [[[' in line:
+            yield json.loads(line.split('QKV ', 1)[1])
         if line.startswith('{"model":'):
             for entry in json.loads(line).get('profile', {}).get('qkv', []):
                 yield entry['layout']
