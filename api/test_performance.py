@@ -60,6 +60,16 @@ class PerformanceTests(TestCase):
             subset = {name: native[name] for name in separator._groups()['other']}
             self.assertEqual(separator._get_output_stems(subset, {'other': True}), {'other': expected})
 
+    def test_compilation_is_opt_in(self):
+        from unittest.mock import patch
+        from .separators.bs_roformer_separator import BSRoformerSeparator
+        with patch.dict(os.environ, {'BS_ROFORMER_COMPILE': 'transformer'}):
+            with self.assertRaisesRegex(ValueError, 'reference FP32 ROCm'):
+                BSRoformerSeparator(cpu_separation=True)
+        with patch.dict(os.environ, {'BS_ROFORMER_COMPILE': 'full'}):
+            with self.assertRaisesRegex(ValueError, 'off or transformer'):
+                BSRoformerSeparator(cpu_separation=True)
+
     def test_interleaved_rotation(self):
         import torch
         from rotary_embedding_torch import RotaryEmbedding

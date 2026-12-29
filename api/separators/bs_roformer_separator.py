@@ -123,6 +123,12 @@ class BSRoformerSeparator:
         
         self.device = 'cpu' if cpu_separation else 'cuda'
         self.performance = Inference.read('BS_ROFORMER')
+        self.compile = os.getenv('BS_ROFORMER_COMPILE') or 'off'
+        if self.compile not in ('off', 'transformer'):
+            raise ValueError('BS_ROFORMER_COMPILE must be off or transformer')
+        if self.compile != 'off' and not (self.device == 'cuda' and torch.version.hip
+                                           and self.performance == Inference()):
+            raise ValueError('Worker transformer compilation requires the reference FP32 ROCm policy')
         self.sample_rate = 44100
         self.batch_size = batch_size
         self.overlap = overlap
@@ -179,6 +185,9 @@ class BSRoformerSeparator:
             for module in model.modules():
                 if isinstance(module, Attention):
                     module.complex_rotary = True
+        if self.compile != 'off':
+            from api.compilation import prepare
+            model.compile_report = prepare(model, self.compile)
         
         return model
     
@@ -306,6 +315,11 @@ class BSRoformerSeparator:
             if length_init > 2 * (C - step) and (C - step > 0):
                 estimated_sources = estimated_sources[..., (C - step):-(C - step)]
         
+        if self.compile != 'off':
+            from api.compilation import summarize
+            summarize(model.compile_report)
+            print('Compiled BS-RoFormer', model.compile_report)
+
         # Convert to dict mapping stem names to numpy arrays
         sources = {}
         for idx, name in enumerate(instruments):
@@ -344,7 +358,10 @@ class BSRoformerSeparator:
         self._prepare()
         folder = Path(__file__).parent / 'bs_roformer'
         files = [__file__, folder / 'attend.py', folder / 'bs_roformer.py', self.model_path, self.config_path]
-        config = dict(rate=self.sample_rate, policy=vars(self.performance), batch=self.config.inference.batch_size,
+        if self.compile != 'off':
+            files.append(Path(__file__).parent.parent / 'compilation.py')
+        config = dict(rate=self.sample_rate, policy=vars(self.performance), compilation=self.compile,
+                      batch=self.config.inference.batch_size,
                       accumulation=os.getenv('BS_ROFORMER_ACCUMULATION_DEVICE'))
         key = native_cache.identity(input_path, mix, self.device, 'bs_roformer', config, files)
         return native_cache.cached(key, self.STEM_NAMES, mix.shape[-1], lambda: self.demix(mix, self.get_model()))

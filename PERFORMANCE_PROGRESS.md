@@ -99,3 +99,7 @@ As of 22:41 UTC cpus32 running. Do not duplicate queued cases. Watch using pytho
 ## Worker logging and CPU control (tooling 4b80860)
 
 The inference child now logs effective precision, SDPA and rotary policy instead of an unconditional FP32 claim. defaulttests system check and migration check passed. The lightweight suite ran 48 tests with 18 opt-in skips and no failures. cpus32 and cpusbf first passes took 166.848 and 108.762 s, 7632 and 5692 MiB RSS, with 24 and 6 pauses respectively. bstrans2 reused Inductor artifacts across workers, 1.032 s backend time vs 38.366 s cold, 4 graphs and no additional graphs across two repeats. Observed 12.509 s first, 10.996 s warm with thermal pauses. Next check bsworkercompiled with the actual cache export wrapper, then finalize tuning and regression results.
+
+## Optional compiled transformer (logging 1d6d92a)
+
+Worker BS_ROFORMER_COMPILE=transformer now permits only reference precision, attention and rotation on ROCm. Off by default. A freshly started real worker used four cached graphs (1.071 s backend time), wrote six outputs in 15.965 s and repeated from exact native FP32 cache in 1.224 s, identical outputs with no model reconstruction. The compiled and eager cache identities are distinct. No change to CUDA/CPU configuration. Paper and Paper Adv matched stereo shape with all finite samples, first-pass ratios 1.97× and 2.11× for FP16 tiled + complex with thermal pauses. Worst relative L2 0.133 and 0.129. Keep experimental.
