@@ -103,12 +103,12 @@ class MixExport(APIView):
         mix = completed(id)
         files = mix.stem_files()
         gains = request.data.get('gains') if isinstance(request.data, dict) else None
-        if (mix.separator != stems.DEFORMER or mix.separator_args['mode'] != 12
-                or set(files) != set(stems.NATIVE) or not isinstance(gains, dict)
+        if (mix.separator != stems.DEFORMER or set(files) != set(mix.parts())
+                or not isinstance(gains, dict)
                 or set(gains) != set(files)
                 or any(type(g) not in (int, float) or not 0 <= g <= 1 or not math.isfinite(g)
                        for g in gains.values())):
-            return JsonResponse({'error': 'Expected one linear gain from 0 to 1 per native stem.'}, status=400)
+            return JsonResponse({'error': 'Expected one linear gain from 0 to 1 per output stem.'}, status=400)
         ext = output_format_to_ext(mix.bitrate)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, 'mix.' + ext)
