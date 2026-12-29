@@ -305,6 +305,7 @@ class YTSourceTrackView(generics.CreateAPIView):
 class ModelCapabilitiesView(APIView):
     def get(self, request):
         return JsonResponse({'deformer': settings.DEFORMER_ENABLED,
+                             'zfturbo': settings.DEFORMER_ENABLED and settings.DEFORMER_ZFTURBO,
                              'overlap': settings.DEFORMER_OVERLAP})
 
 

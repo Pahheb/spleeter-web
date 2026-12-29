@@ -52,6 +52,10 @@ ARG INSTALL_DEFORMER=0
 COPY requirements-deformer.txt .
 RUN if [ "$INSTALL_DEFORMER" = 1 ]; then python3.11 -m pip install --no-cache-dir -r requirements-deformer.txt; fi
 
+ARG INSTALL_DEFORMER_LOWMEM=0
+COPY scripts/install_deformer_lowmem.py scripts/
+RUN if [ "$INSTALL_DEFORMER_LOWMEM" = 1 ]; then test "$INSTALL_DEFORMER" = 1 && python3.11 scripts/install_deformer_lowmem.py; fi
+
 COPY . .
 
 COPY api-entrypoint.sh /usr/local/bin/

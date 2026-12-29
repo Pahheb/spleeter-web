@@ -4,13 +4,16 @@ services:
     environment:
       DEFORMER_ENABLED: "1"
       DEFORMER_OVERLAP: ${DEFORMER_OVERLAP:-0.5}
+      DEFORMER_ZFTURBO: ${DEFORMER_ZFTURBO:-0}
   celery-slow:
     image: spleeter-local/deformer:${LOCAL_TAG:-cpu}
     build:
       args:
         INSTALL_DEFORMER: "1"
+        INSTALL_DEFORMER_LOWMEM: ${DEFORMER_ZFTURBO:-0}
     environment:
       DEFORMER_ENABLED: "1"
+      DEFORMER_ZFTURBO: ${DEFORMER_ZFTURBO:-0}
       DEFORMER_BATCH_SIZE: ${DEFORMER_BATCH_SIZE:-1}
       DEFORMER_OVERLAP: ${DEFORMER_OVERLAP:-0.5}
       DEFORMER_LOW_MEMORY: ${DEFORMER_LOW_MEMORY:-auto}

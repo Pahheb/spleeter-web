@@ -105,7 +105,7 @@ def parse_mix_suffix(suffix):
             try:
                 separator_args = stems.deformer_args(dict(
                     checkpoint=tokens[2], mode=int(tokens[3].removesuffix('s')),
-                    overlap=float(tokens[4].removeprefix('overlap '))))
+                    overlap=float(tokens[4].removeprefix('overlap ')), lowmem='lowmem' in tokens[5:]))
             except (ValueError, IndexError):
                 return None
         elif separator in DEMUCS_FAMILY:

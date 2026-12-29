@@ -90,6 +90,8 @@ def validate_args(data):
         if not settings.DEFORMER_ENABLED:
             raise serializers.ValidationError({'args': 'Enable the optional DeFormer worker first.'})
         try:
+            if args.get('lowmem') and not settings.DEFORMER_ZFTURBO:
+                raise ValueError('ZFTurbo DeFormerLowMem is disabled on this server.')
             data['separator_args'] = stems.deformer_args(args, settings.DEFORMER_OVERLAP)
         except ValueError as exc:
             raise serializers.ValidationError({'args': str(exc)})

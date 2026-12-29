@@ -30,6 +30,24 @@ class AudioTests(TestCase):
                 self.assertEqual(actual[key].shape, (2, signal.size(-1)))
                 torch.testing.assert_close(actual[key], expected[key], rtol=2e-5, atol=2e-6)
 
+    @skipUnless(os.getenv('DEFORMER_ZFTURBO') == '1', 'requires ZFTurbo adapter')
+    def test_slot_decoding(self):
+        import torch
+        from deformer import Separator
+        from deformer.model import DeFormer, DeFormerConfig
+        from .separators.deformer_separator import lowmem_model
+        torch.manual_seed(0)
+        cfg = DeFormerConfig(segment_samples=44100, dims=[4, 16, 32], slot_width=32, n_demix_layers=1)
+        original = DeFormer(cfg).eval()
+        variant = lowmem_model(original, 'cpu')
+        signal = torch.randn(2, 55000)
+        with torch.inference_mode():
+            reference = Separator(original, batch_size=1, overlap=0.5).separate(signal, 44100)
+            adapter = DeformerSeparator(dict(lowmem=True, overlap=0.5), 'cpu', 0)
+            output = adapter.infer(Separator(variant, batch_size=1, overlap=0.5), signal, 44100)
+        for key in stems.NATIVE:
+            torch.testing.assert_close(output[key], reference[key], rtol=2e-5, atol=2e-6)
+
     def test_codec_and_mix(self):
         import soundfile
         import torch

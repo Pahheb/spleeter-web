@@ -12,6 +12,7 @@ SECRET_KEY = os.getenv('SECRET_KEY', 'default')
 YOUTUBE_API_KEY = os.getenv('YOUTUBE_API_KEY', '')
 
 DEFORMER_ENABLED = os.getenv('DEFORMER_ENABLED') == '1'
+DEFORMER_ZFTURBO = os.getenv('DEFORMER_ZFTURBO') == '1'
 DEFORMER_OVERLAP = float(os.getenv('DEFORMER_OVERLAP', '0.5'))
 CPU_SEPARATION = os.getenv('CPU_SEPARATION', '1') == '1'
 
