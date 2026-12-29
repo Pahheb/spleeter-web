@@ -3,7 +3,7 @@ import * as React from 'react';
 import { Alert, Badge, Container, Row, Spinner } from 'react-bootstrap';
 import { RouteComponentProps } from 'react-router';
 import { DynamicMix } from '../../models/DynamicMix';
-import { separatorLabelMap } from '../../models/Separator';
+import { getMixModelPresentation } from '../../models/Separator';
 import PlainNavBar from '../Nav/PlainNavBar';
 import CancelButton from './CancelButton';
 import CancelTaskModal from './CancelTaskModal';
@@ -206,26 +206,25 @@ class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
       );
     }
 
-    const extraBadges = !data
-      ? null
-      : data.extra_info.map((extra, idx) => (
-          <Badge variant="light" key={idx}>
-            {extra}
-          </Badge>
-        ));
+    const model = data && getMixModelPresentation(data);
+    const extraBadges = model?.details.map((extra, idx) => (
+      <Badge variant="light" key={idx}>
+        {extra}
+      </Badge>
+    ));
 
     return (
       <div>
         <PlainNavBar />
         <Container>
           <h2 className="mt-3">Mixer</h2>
-          {data ? (
+          {data && model ? (
             <div>
               <h4 className="mt-3">
                 {data.title} - {data.artist}
               </h4>
               <h5 className="mt-1">
-                <Badge variant="dark">{separatorLabelMap[data.separator]}</Badge>
+                <Badge variant="dark">{model.label}</Badge>
                 {extraBadges}
               </h5>
             </div>

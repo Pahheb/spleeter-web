@@ -6,7 +6,7 @@ import ReactJkMusicPlayer, {
 import * as React from 'react';
 import { Badge } from 'react-bootstrap';
 import { FADE_DURATION_MS } from '../../Constants';
-import { separatorLabelMap } from '../../models/Separator';
+import { getMixModelPresentation } from '../../models/Separator';
 import { SongData } from '../../models/SongData';
 import { StaticMix } from '../../models/StaticMix';
 import { OriginalBadge, StemBadge } from '../Badges';
@@ -46,7 +46,7 @@ class MusicPlayer extends React.Component<Props> {
     } else if (staticMix) {
       const separatorBadge = (
         // Remove everything in brackets to save space
-        <Badge variant="dark">{separatorLabelMap[staticMix.separator].replace(/ *\([^)]*\) */g, '')}</Badge>
+        <Badge variant="dark">{getMixModelPresentation(staticMix).label.replace(/ *\([^)]*\) */g, '')}</Badge>
       );
       audioTitleExtra = (
         <div className="badge-flex ml-2 mr-2">

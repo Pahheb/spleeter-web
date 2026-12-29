@@ -5,7 +5,7 @@ import BootstrapTable, { ColumnDescription, ColumnFormatter, SortOrder } from 'r
 import 'react-bootstrap-table-next/dist/react-bootstrap-table2.min.css';
 import { OverlayInjectedProps } from 'react-bootstrap/esm/Overlay';
 import { DynamicMix } from '../../models/DynamicMix';
-import { separatorLabelMap } from '../../models/Separator';
+import { getMixModelPresentation } from '../../models/Separator';
 import { StaticMix } from '../../models/StaticMix';
 import { toLocaleDateTimeString, toRelativeDateSpan } from '../../Utils';
 import { StemBadge, AllBadge } from '../Badges';
@@ -84,12 +84,12 @@ const playColFormatter: ColumnFormatter<MixItem> = (cell, row, rowIndex, formatE
  * Formatter function for model column.
  */
 const modelFormatter: ColumnFormatter<MixItem> = (cellContent, row) => {
-  const separator = row.mix.separator;
-  const shouldShowTooltip = row.mix.extra_info.length > 0;
+  const { label, details } = getMixModelPresentation(row.mix);
+  const shouldShowTooltip = details.length > 0;
 
   const badge = (
     <Badge variant="dark" style={shouldShowTooltip ? { cursor: 'pointer' } : {}}>
-      {separatorLabelMap[separator]}
+      {label}
     </Badge>
   );
 
@@ -97,7 +97,7 @@ const modelFormatter: ColumnFormatter<MixItem> = (cellContent, row) => {
     // Show tooltip of extra info separated by line breaks
     return (
       <Tooltip id="status-tooltip" {...props}>
-        {row.mix.extra_info
+        {details
           .map(item => <>{item}</>)
           .reduce((result, item) => (
             <>

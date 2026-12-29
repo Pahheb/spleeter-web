@@ -1,6 +1,4 @@
 import { DeformerOptions, defaultDeformer } from '../../../models/MusicParts';
-import { partsFor } from '../../../models/PartId';
-import { StemBadge } from '../../Badges';
 import * as React from 'react';
 import { Col, Form, OverlayTrigger, ToggleButton, ToggleButtonGroup, Tooltip } from 'react-bootstrap';
 import { QuestionCircle } from 'react-bootstrap-icons';
@@ -297,23 +295,16 @@ class SeparatorFormGroup extends React.Component<Props, State> {
               name="stem-mode"
               value={this.state.options.mode}
               onChange={(mode: DeformerOptions['mode']) => this.changeOptions({ ...this.state.options, mode })}>
-              {[4, 6, 12].map(mode => (
-                <ToggleButton key={mode} id={'mode-' + mode} variant="outline-secondary" value={mode}>
-                  {mode} stems
-                </ToggleButton>
-              ))}
+              <ToggleButton id="mode-4" variant="outline-secondary" value={4}>
+                4-stem
+              </ToggleButton>
+              <ToggleButton id="mode-6" variant="outline-secondary" value={6}>
+                6-stem (guitar + piano)
+              </ToggleButton>
+              <ToggleButton id="mode-12" variant="outline-secondary" value={12}>
+                12-stem (all)
+              </ToggleButton>
             </ToggleButtonGroup>
-            <div className="mt-2" aria-live="polite" aria-label="Output stems">
-              {partsFor('deformer', this.state.options.mode).map(part => (
-                <StemBadge key={part} part={part} className="mr-1" />
-              ))}
-              {this.state.options.mode !== 12 && (
-                <small className="form-text text-muted">
-                  {this.state.options.mode === 6 && 'Guitar combines acoustic and electric guitar. '}
-                  Other combines the remaining instruments.
-                </small>
-              )}
-            </div>
             {this.state.zfturbo && (
               <div className="mt-2">
                 <Form.Check

@@ -1,3 +1,4 @@
+import { DeformerOptions } from './MusicParts';
 import { PartId } from './PartId';
 import { Separator } from './Separator';
 import { TaskStatus } from './TaskStatus';
@@ -11,6 +12,7 @@ export interface DynamicMix {
   stem_urls: Partial<Record<PartId, string>>;
   source_track: string;
   separator: Separator;
+  separator_args?: Partial<DeformerOptions>;
   bitrate: number;
   random_shifts?: number;
   extra_info: string[];

@@ -1,3 +1,4 @@
+import { DeformerOptions } from './MusicParts';
 import { PartId } from './PartId';
 import { Separator } from './Separator';
 import { TaskStatus } from './TaskStatus';
@@ -10,6 +11,7 @@ export interface StaticMix {
   parts: PartId[];
   source_track: string;
   separator: Separator;
+  separator_args?: Partial<DeformerOptions>;
   random_shifts?: number;
   extra_info: string[];
   artist: string;
