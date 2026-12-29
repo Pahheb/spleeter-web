@@ -281,7 +281,7 @@ class MixerPlayer extends React.Component<Props, State> {
     try {
       const ext = data.bitrate === 0 ? 'wav' : data.bitrate === 1 ? 'flac' : 'mp3';
       let blob: Blob;
-      if (this.native) {
+      if (data.separator === 'deformer') {
         const gains: Record<string, number> = {};
         this.parts.forEach(id => {
           gains[id] = this.gain(id);
@@ -311,9 +311,10 @@ class MixerPlayer extends React.Component<Props, State> {
     } catch {
       if (!this.disposed) {
         this.setState({
-          error: this.native
-            ? 'Server export failed. Check the API logs and storage.'
-            : 'Export failed. Check cross-origin isolation and HTTPS or localhost.',
+          error:
+            data.separator === 'deformer'
+              ? 'Server export failed. Check the API logs and storage.'
+              : 'Export failed. Check cross-origin isolation and HTTPS or localhost.',
         });
       }
     } finally {

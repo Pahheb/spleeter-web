@@ -1,6 +1,7 @@
 import hashlib
 import io
 import os
+import struct
 import tempfile
 import subprocess
 import uuid
@@ -140,6 +141,27 @@ class MixTests(TestCase):
         paths = [Path(f.path) for f in obj.stem_files().values()]
         obj.delete()
         self.assertFalse(any(path.exists() for path in paths))
+
+    def test_grouped_float_exports(self):
+        for mode in (4, 6):
+            parts = stems.MODES[mode]
+            result = self.submit('dynamic', separator_args=dict(checkpoint='s', mode=mode))
+
+            def render(mix, source, output, selected):
+                for part in parts:
+                    with wave.open(str(output / (part + '.wav')), 'wb') as audio:
+                        audio.setparams((2, 2, 44100, 0, 'NONE', 'uncompressed'))
+                        audio.writeframes(struct.pack('<hh', 24576, -12288) * 100)
+
+            with patch.object(tasks, 'run_separation', side_effect=render):
+                tasks.create_dynamic_mix(result['id'])
+            gains = {key: float(key in ('vocals', 'other')) for key in parts}
+            url = '/api/mix/dynamic/' + result['id'] + '/export/'
+            response = self.client.post(url, {'gains': gains}, format='json')
+            self.assertEqual(response.status_code, 200)
+            raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', '-', '-f', 'f32le', '-'],
+                                          input=b''.join(response.streaming_content))
+            self.assertEqual(raw, struct.pack('<ff', 1.5, -0.75) * 100)
 
     def test_encoded_exports(self):
         from django.core.files import File

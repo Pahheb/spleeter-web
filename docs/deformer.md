@@ -56,7 +56,7 @@ Choose a static or dynamic mix, then DeFormer, checkpoint, output mode and forma
 
 Source audio is resampled to stereo 44.1 kHz for inference. Mono is duplicated. The official separator accumulates overlapping windows on CPU and trims to the input length at the source rate. Sums happen before encoding. Float WAV preserves peaks above full scale. FLAC uses 24-bit PCM. Bounded formats share one attenuation factor when necessary. Use WAV for archival or numeric comparisons. MP3 encoder delay, resampling to a supported rate and lossy reconstruction can affect playback.
 
-Use the displayed row-order keys for mute and solo. Hold Shift, Ctrl or Cmd for multiple solos. Space toggles playback outside form controls. A twelve-stem custom export includes every unmuted, solo-eligible track, even unloaded ones. The API stages temporary files and runs FFmpeg locally. Allow enough disk space for the stems and float mix. Other modes use browser FFmpeg and require a secure context or localhost with cross-origin isolation. ZIP streams the original saved stems independent of the current mix settings.
+Use the displayed row-order keys for mute and solo. Hold Shift, Ctrl or Cmd for multiple solos. Space toggles playback outside form controls. A custom export in any DeFormer mode includes every unmuted, solo-eligible track, even unloaded ones. The API stages temporary files and runs FFmpeg locally. Allow enough disk space for the stems and float mix. Other models use browser FFmpeg and require a secure context or localhost with cross-origin isolation. ZIP streams the original saved stems independent of the current mix settings.
 
 ## API and database
 
