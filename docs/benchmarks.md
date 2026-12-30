@@ -1,5 +1,7 @@
 # Validation and timings
 
+The tables below describe the integration baseline. See the [performance branch results](performance-results.md) for matched optimization trials and the [benchmark guide](performance.md) for reproduction.
+
 ## Workload
 
 A Linux x86-64 laptop with a Ryzen 7 7840HS, Radeon 780M (native gfx1103) and 32 GB of shared system RAM ran the official checkpoints locally. The CPU image used Python 3.11 and torch/torchaudio 2.9.1+cpu. The separate AMD worker used torch 2.15.0+rocm10.2.0 and torchaudio 2.11.1+rocm10.2.0. HIP reported 7.17.26434. No architecture override, privileged container, custom kernel driver or lower-precision mode was used. This is evidence for one system. Check other hosts separately.

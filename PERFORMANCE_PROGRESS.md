@@ -1,5 +1,9 @@
 # Performance work log
 
+## Current state
+
+The local benchmark queue finished. The sections below are a chronological log. Earlier pending jobs, guard commands and next steps are historical. See [measurements](docs/performance-results.md), [reproduction](docs/performance.md) and the final handoff at the end of this file before starting work. Only the performance branch has been changed.
+
 ## Reproduction anchor
 
 Branch `feature/performance` only. Base `integration/deformer-rocm` at 5ec94e6. Original worktrees and running services stay untouched. Benchmarks use offline disposable containers, a private checkpoint copy, an 18 GiB container limit, no live database or media mount, and a single local stereo upload excerpt (60 s offset, 44.1 kHz). Never publish inputs, raw output arrays, weights or traces. Baseline uses the unmodified API snapshot. Keep FP32, model context, overlap, checkpoints and sample rate fixed.
@@ -117,3 +121,11 @@ Built a separate private, loopback-only preview from the performance checkout wi
 ## Deployment controls (projection replay 8cfd560)
 
 Use SPL_PERFORMANCE=1 to append the optional final overlay in scripts/local-compose. Keeps all existing service configuration intact when unset. Local preview verification showed SEPARATION_DEVICE=rocm, both precisions fp16, both rotations complex, both attention policies auto, batch 1, overlap 0.5 and worker concurrency 1. This is a private preview choice. Published defaults stay FP32.
+
+## Final validation and handoff (overlay e3c01dc)
+
+All scheduled trials are complete. The last S tuned FP32 pass took 153.965 s with 18 pauses and a concurrent preview build, maximum error 6.47e-7. It did not establish a speedup. The benchmark monitors finished and no benchmark containers remain. No host configuration or live project was changed. The new isolated preview has separate data and no automatic restart policy. The local launcher successfully started it after a reboot. Both the homepage and the model endpoint returned HTTP 200, and the worker reported ready.
+
+The final regression runs were hipreplaytests (49 passed, including live tiled HIP tests) and cpureplaytests (47 passed, two HIP tests skipped). Both worker checks and migration dry runs succeeded. All real checkpoint results are in the detailed tables. Keep mixed precision optional. Ground truth, subjective listening, long complete songs on the optimized models and NVIDIA device measurements remain unverified. A new measurement should use the reference and candidate on the same local input with temperature monitoring. Do not mix thermal pauses into sustained throughput claims.
+
+Resume by checking git status, git log 5ec94e6..HEAD and the remote feature/performance head. For a local preview use ../perfdata/preview ps, then ../perfdata/preview up for mixed mode or ../perfdata/preview fp32 for reference after draining jobs. Stop with ../perfdata/preview stop. Do not relaunch the historical queue. The private aggregate table generator can be rerun as PYTHONPATH=. python3 ../perfdata/aggregate.py after an intentional new trial. All raw arrays and traces stay outside Git. To repeat from a fresh clone use the benchmark guide. The next optional work would be supervised full-song validation and a listening comparison, then matched tests on another GPU. No upstream submission or live cutover is part of this branch.
