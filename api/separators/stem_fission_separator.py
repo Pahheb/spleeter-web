@@ -49,6 +49,62 @@ def encode(target, results, rate, bitrate, boundary):
 # Schedule and FP32 overlap-add adapted from Meta's stem_fission/pipeline.py (MIT).
 # Keep upstream waveform resampling, short chunk handling, feature extraction,
 # fades, order of additions and all neural network forwards untouched.
+def network_boundary(model, session, index, chunk):
+    """Save complete Large networks within a long, still uncommitted window.
+
+    A single temporary estimate per independent network, bound to this storage
+    UUID and window. The committed window count always wins after a crash.
+    """
+    import os
+    import hashlib
+    import numpy as np
+    import torch
+    from api import render_queue as rq
+
+    networks = model.separators
+    if len(networks) == 1 or not hasattr(session, 'folder'):
+        return model._separate_chunk(chunk)
+    folder = session.folder
+
+    def protected(network, number):
+        def forward(mixture, features, passes):
+            session.boundary()
+            frames = mixture.size(-1)
+            path = folder / f'network-{index}-{number}.pending'
+            if path.exists():
+                if path.is_symlink() or path.stat().st_size != frames * 8 + 32:
+                    raise rq.Incompatible('Invalid intermediate network result. Restart this render.')
+                with path.open('rb') as stream:
+                    checksum = stream.read(32)
+                    data = np.fromfile(stream, dtype='<f4')
+                if hashlib.sha256(data).digest() != checksum or not np.isfinite(data).all():
+                    raise rq.Incompatible('Corrupt intermediate network result. Restart this render.')
+                return torch.from_numpy(data).view(1, 1, 2, frames).to(mixture.device)
+            value = network(mixture, features, passes)
+            if number + 1 < len(networks):
+                data = value.cpu().contiguous().numpy()
+                if data.shape != (1, 1, 2, frames) or data.dtype != np.dtype('<f4') or not np.isfinite(data).all():
+                    raise ValueError('Invalid instrument estimate')
+                stage = path.with_suffix('.part')
+                with stage.open('wb') as stream:
+                    stream.write(hashlib.sha256(data).digest())
+                    data.tofile(stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                stage.replace(path)
+                rq.sync_directory(folder)
+            return value
+        return forward
+
+    # Leave feature extraction, padding and the iterative networks in Meta's
+    # official chunk routine. On resume only the encoder needs repeating.
+    model.separators = {key: protected(network, i) for i, (key, network) in enumerate(networks.items())}
+    try:
+        return model._separate_chunk(chunk)
+    finally:
+        model.separators = networks
+
+
 def checkpointed(model, config, session):
     import torch
     import torch.nn.functional as F
@@ -68,10 +124,14 @@ def checkpointed(model, config, session):
             start = starts[index]
             end = min(start + config['length'], mixture.shape[-1])
             window = self._window(end - start, first=start == 0, last=end == mixture.shape[-1])
-            estimates = window * self._separate_chunk(mixture[:, start:end].to(self.device))
+            chunk = mixture[:, start:end].to(self.device)
+            estimates = window * network_boundary(self, session, index, chunk)
             total[..., start:end] += estimates.cpu()
             weight[start:end] += window.cpu()
             session.commit(total, weight, index + 1)
+            if len(self.separators) > 1 and hasattr(session, 'folder'):
+                for path in session.folder.glob('network-*.pending'):
+                    path.unlink(missing_ok=True)
         if not (weight > 0).all():
             raise ValueError('Incomplete overlap weights')
         return dict(zip(names, (total / weight)[..., padding:padding + samples]))

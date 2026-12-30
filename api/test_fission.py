@@ -305,3 +305,34 @@ class RowTests(SimpleTestCase):
             with bounded_attention(1024):
                 for layer, a, ref in zip(layers, args, expected):
                     torch.testing.assert_close(layer(*a), ref, atol=1e-6, rtol=1e-5)
+
+    def test_interrupted_network_and_corruption(self):
+        import torch
+        from types import SimpleNamespace
+        from stem_fission import StemSeparator
+        from .separators.stem_fission_separator import network_boundary
+        calls = []
+        encoder = torch.nn.Linear(1, 1)
+        encoder.forward = lambda data: data
+        def forward(key):
+            def run(x, features, passes):
+                calls.append((key, passes))
+                return (x * (sf.INSTRUMENTS.index(key) + 1)).unsqueeze(1)
+            return run
+        model = StemSeparator(encoder, {(k,): forward(k) for k in sf.INSTRUMENTS}, sf.INSTRUMENTS, passes=3)
+        chunk = torch.randn(2, 44001)
+        with tempfile.TemporaryDirectory() as folder, torch.inference_mode():
+            def stop():
+                if calls:
+                    raise rq.Interrupted()
+            session = SimpleNamespace(folder=Path(folder), boundary=stop)
+            with self.assertRaises(rq.Interrupted):
+                network_boundary(model, session, 7, chunk)
+            session.boundary = lambda: None
+            result = network_boundary(model, session, 7, chunk)
+            self.assertEqual(calls, [(k, 3) for k in sf.INSTRUMENTS])
+            self.assertTrue(torch.equal(result, model._separate_chunk(chunk)))
+            path = next(Path(folder).glob('*.pending'))
+            path.write_bytes(b'bad')
+            with self.assertRaises(rq.Incompatible):
+                network_boundary(model, session, 7, chunk)
