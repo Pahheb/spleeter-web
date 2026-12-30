@@ -73,6 +73,9 @@ def identity(source, wave, device, model, options, files, *, geometry=None, evid
     if (model == 'bs_roformer' and geometry == original[model] and
             data['files'][0] == '8955ff96c58b22b4b69c92aad07f27a2c2e0bb261ff972b44381b51439d6aec4'):
         data['files'][0] = '4ae1d8aa4064c5103ec893052c657b13f7b44bcc7fd28296bfa10ddb359a6c8d'
+    if (model.startswith('stem_fission_') and geometry.get('algorithm') == 1 and
+            data['files'][0] == '1948a5b262ef5a328cefd8eed0af54a61a1408322ff20ea4efc43c350354d7e2'):
+        data['files'][0] = '80b4fa6d827842c07658035ad37f2e562c7fa2fee803d0d9bfd721d42a1c7a9e'
     legacy = None
     if geometry == original.get(model):
         legacy = key(dict(data, files=[old[model], *data['files'][1:]]))

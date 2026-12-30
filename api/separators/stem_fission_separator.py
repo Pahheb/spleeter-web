@@ -49,6 +49,58 @@ def encode(target, results, rate, bitrate, boundary):
 # Schedule and FP32 overlap-add adapted from Meta's stem_fission/pipeline.py (MIT).
 # Keep upstream waveform resampling, short chunk handling, feature extraction,
 # fades, order of additions and all neural network forwards untouched.
+def refinement(network, mixture, features, passes, session, index, number):
+    """Continue Meta's iterative separator (MIT) at a complete consistency update."""
+    import hashlib
+    import json
+    import os
+    import numpy as np
+    import torch
+    from api import render_queue as rq
+
+    if passes > len(network.pass_embedding):
+        raise rq.Incompatible('Unsupported refinement schedule')
+    path = session.folder / f'pass-{index}-{number}.pending'
+    tag = json.dumps([session.folder.name, path.name, session.identity, passes], sort_keys=True).encode()
+    shape = (1, network.outputs, *mixture.shape[1:])
+    first = 0
+    mixture = mixture.unsqueeze(1)
+    if path.exists():
+        if path.is_symlink() or path.stat().st_size != 33 + 4 * int(np.prod(shape)):
+            raise rq.Incompatible('Invalid refinement state')
+        with path.open('rb') as stream:
+            checksum, header = stream.read(32), stream.read(1)
+            data = np.fromfile(stream, dtype='<f4')
+        first = header[0]
+        if (not 0 < first < passes or not np.isfinite(data).all() or
+                hashlib.sha256(tag + header + data.tobytes()).digest() != checksum):
+            raise rq.Incompatible('Damaged refinement state. Restart this job.')
+        estimates = torch.from_numpy(data).view(shape).to(mixture.device)
+    else:
+        estimates = (mixture / network.outputs).expand(-1, network.outputs, -1, -1)
+
+    residuals = [adapter(features[:, ::stride]) for adapter, stride in
+                 zip(network.adapters, (1, *network.config.strides))]
+    for step in range(first, passes):
+        session.boundary()
+        estimates = network._estimate(estimates, residuals, network.pass_embedding[step])
+        estimates = estimates + (mixture - estimates.sum(1, keepdim=True)) / network.outputs
+        if step + 1 < passes:
+            data = estimates.cpu().contiguous().numpy()
+            if data.shape != shape or data.dtype != np.dtype('<f4') or not np.isfinite(data).all():
+                raise ValueError('Invalid intermediate refinement estimate')
+            payload = bytes([step + 1]) + data.tobytes()
+            stage = path.with_suffix('.part')
+            with stage.open('wb') as stream:
+                stream.write(hashlib.sha256(tag + payload).digest())
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            stage.replace(path)
+            rq.sync_directory(session.folder)
+    return estimates[:, :network.config.stems]
+
+
 def network_boundary(model, session, index, chunk):
     """Save complete Large networks within a long, still uncommitted window.
 
@@ -62,7 +114,10 @@ def network_boundary(model, session, index, chunk):
     from api import render_queue as rq
 
     networks = model.separators
-    if len(networks) == 1 or not hasattr(session, 'folder'):
+    version = session.job.specification.get('version') if hasattr(session, 'job') else 1
+    iterative = version == 2 and model.passes > 1 and any(
+        getattr(net, 'pass_embedding', None) is not None for net in networks.values())
+    if (len(networks) == 1 and not iterative) or not hasattr(session, 'folder'):
         return model._separate_chunk(chunk)
     folder = session.folder
 
@@ -87,7 +142,10 @@ def network_boundary(model, session, index, chunk):
                 if checksum(data) != expected or not np.isfinite(data).all():
                     raise rq.Incompatible('Corrupt intermediate network result. Restart this render.')
                 return torch.from_numpy(data).view(1, 1, 2, frames).to(mixture.device)
-            value = network(mixture, features, passes)
+            if iterative:
+                value = refinement(network, mixture, features, passes, session, index, number)
+            else:
+                value = network(mixture, features, passes)
             if number + 1 < len(networks):
                 data = value.cpu().contiguous().numpy()
                 if data.shape != (1, 1, 2, frames) or data.dtype != np.dtype('<f4') or not np.isfinite(data).all():
@@ -136,7 +194,9 @@ def checkpointed(model, config, session):
             total[..., start:end] += estimates.cpu()
             weight[start:end] += window.cpu()
             session.commit(total, weight, index + 1)
-            if len(self.separators) > 1 and hasattr(session, 'folder'):
+            if hasattr(session, 'folder'):
+                for path in session.folder.glob('pass-*.pending'):
+                    path.unlink(missing_ok=True)
                 for path in session.folder.glob('network-*.pending'):
                     path.unlink(missing_ok=True)
         if not (weight > 0).all():

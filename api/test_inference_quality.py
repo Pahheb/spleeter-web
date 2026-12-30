@@ -121,3 +121,36 @@ class WindowTests(SimpleTestCase):
                 result = adapter.separate_tensor(signal)
                 self.assertTrue(torch.equal(result, engine.separate_tensor(signal)))
                 torch.testing.assert_close(result[0], signal, atol=3e-7, rtol=0)
+
+    @skipUnless(os.getenv('STEM_FISSION_AUDIO_TESTS') == '1', 'requires official runtime')
+    def test_refinement_continuation(self):
+        from pathlib import Path
+        import torch
+        from types import SimpleNamespace
+        from stem_fission.separator import Separator
+        from .separators.stem_fission_separator import refinement
+        calls = []
+        def estimate(data, residuals, embedding):
+            calls.append(embedding)
+            out = data.clone()
+            out[:, 0] += .1 * embedding
+            return out
+        net = SimpleNamespace(outputs=2, adapters=[lambda x: x], pass_embedding=[1, 2, 3],
+                              config=SimpleNamespace(strides=(), stems=1), _estimate=estimate)
+        signal = torch.randn(1, 2, 123)
+        expected = Separator.forward(net, signal, signal, 3)
+        for pause in (1, 2):
+            calls.clear()
+            with tempfile.TemporaryDirectory() as root:
+                def boundary():
+                    if len(calls) == pause:
+                        raise rq.Interrupted()
+                session = SimpleNamespace(identity={'test': 42}, folder=Path(root), boundary=boundary)
+                with self.assertRaises(rq.Interrupted):
+                    refinement(net, signal, signal, 3, session, 4, 0)
+                session.boundary = lambda: None
+                actual = refinement(net, signal, signal, 3, session, 4, 0)
+                self.assertEqual(calls, [1, 2, 3])
+                self.assertTrue(torch.equal(actual, expected))
+                session.identity['test'] = 1
+                self.assertRaises(rq.Incompatible, refinement, net, signal, signal, 3, session, 4, 0)

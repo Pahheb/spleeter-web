@@ -15,3 +15,7 @@ Added per-checkpoint capability lists, normalized preset aliases, public validat
 ## Overlap schedules
 
 All eight fractional candidates passed mocked DeFormer upstream parity and BS identity checks across partial, short and exact boundaries. BS uses a separate stride for numeric requests, disabling the fade for zero overlap. Legacy divisor scheduling remains available. Exact default adapter digest bridge only. Additional interruption cycles initially exposed a stale test attempt UUID, corrected by reloading the claim. All 39 targeted tests passed.
+
+## Stem Fission
+
+Added per-pass Large continuation using complete FP32 target and complement state, job-bound checksums and atomic replacement. V1 jobs retain network-level recovery. Verified interruption after pass one and two against the pinned official forward, including corruption detection. All 16 targeted tests passed, including residual and partial cache recovery.
