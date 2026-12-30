@@ -1,0 +1,9 @@
+# Inference quality progress
+
+## Baseline
+
+Feature branch from 92a7692. Target only spleeter-precision-preview (fission-v2, loopback 18572). No production deployment. Keep private trial records outside Git in ../perfdata/quality.
+
+The preview uses a 176400-sample DeFormer context, BS 563200 samples with divisor 2, Demucs 25% with zero shifts, and the original eight-second Fission presets including Dereverb. No authorized matched musical stems identified. Keep new overlap candidates private until validated. Guard active trials at 12 hours total, abort at 88 C GPU edge, 92 C Tctl or below 4 GiB available memory. Earlier heavy DeFormer trials hit thermal limits.
+
+Next implement versioned requests, schedules, continuation, UI and guarded comparisons. Require independent musical evidence, listening review, at least 20% shorter renders and at most 0.2 dB median loss in both SDR metrics per active stem before changing defaults.
