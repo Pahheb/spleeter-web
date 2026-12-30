@@ -163,3 +163,36 @@ Each entry gives relative L2 / spectral L2 / SER in dB against the FP32 output f
 | sitar | – | 0.0604 / 0.0314 / 24.4 | 0.0449 / 0.0264 / 27.0 | 0.065 / 0.0439 / 23.7 | 0.0679 / 0.0463 / 23.4 |
 | sfx | – | 0.054 / 0.0338 / 25.4 | 0.0572 / 0.0349 / 24.8 | 0.133 / 0.0915 / 17.6 | 0.129 / 0.0886 / 17.8 |
 | strings | – | 0.0635 / 0.0421 / 23.9 | 0.0496 / 0.0326 / 26.1 | 0.0832 / 0.055 / 21.6 | 0.053 / 0.0342 / 25.5 |
+
+## Release review on an eight-second excerpt
+
+The release review used one private 44.1 kHz stereo snippet, unchanged for the main comparisons. The original FP32 inference code was from `5ec94e6`, and the optimized implementation was from `8af1ba1`. Both ran in the same native gfx1103 ROCm worker, with batch one and the checkpoint's usual overlap. The optimized FP32 path used complex rotary embeddings without compilation or projection tuning. FP16 used complex rotation and automatic attention. The measurement covered synchronized inference through reconstruction and six-stem grouping. It excluded checkpoint construction, file I/O and queue time. All completed main runs produced six finite stereo stems and 352,800 samples per channel.
+
+| BS-RoFormer mode | Model load (s) | Inference (s) | Peak device allocation (MiB) | Peak process RSS (MiB) | Peak GPU edge / CPU Tctl (°C) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original FP32 | 4.53 | 27.26 | 6801 | 3287 | 79 / 75.1 |
+| Optimized FP32 | 3.24 | 23.97 | 6801 | 3288 | 84 / 81.5 |
+| Optimized FP16 | 3.27 | 5.73 | 1405 | 3344 | 83 / 76.5 |
+
+The elapsed inference ratios were 1.14× and 4.76× against original FP32. Relative to optimized FP32, FP16 was 4.19×. These are first-pass results from an eight-second excerpt with two BS-RoFormer segments. The separate cache experiment measured a cold six-WAV export at 26.22 s and byte-equivalent decoded WAV samples in a second export at 0.93 s, with model loading disabled on the cache hit. The latter is cache lookup and export time.
+
+| Stem | FP32 → FP32 peak error | FP32 → FP32 rel. L2 | FP32 → FP16 peak error | FP32 → FP16 rel. L2 | FP32 → FP16 spectral L2 | FP32 → FP16 SER (dB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bass | 7.75e-7 | 5.87e-7 | 6.75e-4 | 6.32e-4 | 4.79e-4 | 64.0 |
+| Drums | 1.13e-6 | 8.10e-7 | 1.10e-3 | 8.43e-4 | 7.16e-4 | 61.5 |
+| Other | 7.50e-10 | 5.64e-6 | 7.87e-7 | 6.93e-3 | 6.03e-3 | 43.2 |
+| Vocals | 1.64e-6 | 7.53e-7 | 2.80e-3 | 1.52e-3 | 1.05e-3 | 56.4 |
+| Guitar | 1.58e-6 | 8.77e-7 | 2.92e-3 | 1.54e-3 | 1.05e-3 | 56.3 |
+| Piano | 2.84e-10 | 6.39e-6 | 5.89e-7 | 7.06e-3 | 5.51e-3 | 43.0 |
+
+Cross-correlation over ±32 samples found zero lag in both channels for every stem and both comparisons. At the second segment start (frame 281,600), the largest adjacent-sample change in the FP16 error within ±10 ms was 0.000137 (drums). For FP32 it was 1.94e-7. The quietest 10 ms piano and Other blocks were about 2.06e-6 and 3.11e-6 RMS. The FP16 peak errors in those blocks were 3.14e-8 and 6.74e-8.
+
+### Thermal limit and exclusions
+
+The previous 105°C value came from the AMDGPU **edge** reading at `card1/device/hwmon/hwmon4/temp1_input` on this host. The CPU reading was the separate `k10temp` **Tctl** sensor. [AMD lists a 100°C Tjmax for the 7840HS](https://www.amd.com/en/support/downloads/drivers.html/processors/ryzen/ryzen-7000-series/amd-ryzen-7-7840hs.html). The release review used conservative local abort thresholds of 88°C GPU edge, 92°C CPU Tctl or less than 4 GiB available host RAM, sampled every 200 ms. Readings can jump between samples. These cutoffs are benchmark decisions, with no change to firmware or power settings.
+
+The GPU reached 2,700 MHz in all completed runs. Most high-utilization samples reported that state. Brief lower clock states also occurred. The clock samples could not isolate thermal throttling from idling or normal power management. Peak system GTT was 7,582 / 7,847 / 2,328 MiB and VRAM use about 399 MiB for original FP32, optimized FP32 and FP16. GTT, process RSS and allocator figures overlap on this iGPU.
+
+DeFormer-S ROCm original FP32, optimized FP32 and optimized FP16 were aborted at observed GPU edge readings of 89°C, 88°C and 95°C respectively. The DeFormer-M FP16 trial was aborted at 95°C. The four-core CPU DeFormer-S original FP32 trial reached 92.25°C Tctl and was aborted. No completed timings or quality comparisons for this excerpt were obtained for DeFormer. The earlier smaller-input results remain separate evidence. Full-song sustained speed and perceptual equivalence were outside the evidence from this review.
+
+The original clip contained no exactly silent stereo frames. A separate copy muted the last second. Both the original FP32 BS-RoFormer path and the optimized FP16 path returned exact zero across all six stems for the last half-second, away from the mute transition. The optimized FP32 attempt on that variant reached the thermal cutoff. The synthetic DeFormer silence test passed in the worker suite.

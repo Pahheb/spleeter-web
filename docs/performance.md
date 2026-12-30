@@ -1,5 +1,7 @@
 # Inference performance
 
+For the local cutover, rollback and interrupted-job procedures, see [deploying the performance release](performance-release.md).
+
 ## Choosing a mode
 
 Start with the existing FP32 worker. For a static DeFormer or BS-RoFormer mix, it now decodes only the requested independent outputs. All outputs that contribute to a group still participate. For example, six-stem DeFormer Guitar needs both guitar slots. The complete encoder, joint separator and native window, sample rate, weights and overlap are unchanged. Set `SELECTIVE_DECODING=0` for full reference decoding. Dynamic separation always decodes every native output.
