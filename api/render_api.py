@@ -1,6 +1,7 @@
 """Public render state deliberately excludes filenames, environment and worker tokens."""
 from datetime import timedelta
 
+from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone
 from rest_framework.views import APIView
@@ -28,6 +29,7 @@ def summary(job):
                 actions=actions, created=job.created, updated=job.updated, finished=job.finished)
 
 
+@transaction.atomic
 def snapshot():
     q = RenderQueue.objects.get(pk=1)
     jobs = Job.objects.filter(status__in=Job.UNFINISHED)

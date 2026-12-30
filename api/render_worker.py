@@ -1,7 +1,6 @@
 """One coordinator per library. Only the slow worker participates."""
 import contextlib
 import logging
-import os
 import threading
 import time
 import uuid
@@ -117,6 +116,7 @@ class Coordinator(bootsteps.StartStopStep):
         devices = [v for k, v in profile['env'].items() if k.endswith('_DEVICE')
                    and k != 'BS_ROFORMER_ACCUMULATION_DEVICE' and v]
         capacity = worker.concurrency if all(d == 'cpu' for d in devices) else 1
+        profile['capacity'] = capacity
         rq.recover(session, profile)
         from .checkpoints import recover_files
         recover_files()

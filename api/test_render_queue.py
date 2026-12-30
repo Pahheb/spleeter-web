@@ -111,3 +111,45 @@ class QueueTests(TestCase):
         self.assertIsNone(rq.reserve(self.worker, 1))
         self.assertEqual(self.client.post(url + 'resume/').status_code, 200)
         self.assertEqual(self.client.post(url + 'cancel/').json()['history'][0]['status'], Job.CANCELLED)
+
+    def test_abandoned_attempt_gates_other_jobs(self):
+        from . import render_worker
+        self.add()
+        active = rq.claim(self.worker, *rq.reserve(self.worker, 1))
+        waiting = self.add()
+        with patch.object(render_worker, 'session', self.worker):
+            render_worker.reconcile(1)
+        active.refresh_from_db()
+        waiting.refresh_from_db()
+        self.assertEqual((active.status, active.reason), (Job.PAUSED, 'interrupted'))
+        self.assertIsNone(waiting.dispatch)
+        self.assertTrue(RenderQueue.objects.get().recovered)
+
+    def test_stale_reservation_cannot_exceed_capacity(self):
+        first, second = self.add(), self.add()
+        rq.control(first.id, 'pause')
+        old = rq.reserve(self.worker, 1)
+        rq.control(first.id, 'resume')
+        a = rq.claim(self.worker, *rq.reserve(self.worker, 1))
+        self.assertEqual(first.id, a.id)
+        self.assertIsNone(rq.claim(self.worker, *old))
+        rq.control(first.id, 'cancel')
+        rq.finish_attempt(a.attempt)
+        second.refresh_from_db()
+        self.assertEqual(second.status, Job.QUEUED)
+
+    def test_frozen_profile_and_early_resume(self):
+        job = self.add()
+        snapshot = job.specification
+        rq.recover(self.worker, {'env': {'DEFORMER_BATCH_SIZE': '99'}})
+        rq.control(job.id, 'resume')
+        self.assertIsNone(rq.reserve(self.worker, 1))
+        self.resume()
+        claimed = rq.claim(self.worker, *rq.reserve(self.worker, 1))
+        self.assertEqual(claimed.specification, snapshot)
+        rq.global_action('pause', None)
+        with self.assertRaises(rq.Conflict):
+            self.resume()
+        rq.finish_attempt(claimed.attempt)
+        self.resume()
+        self.assertEqual(rq.reserve(self.worker, 1)[0], str(job.id))

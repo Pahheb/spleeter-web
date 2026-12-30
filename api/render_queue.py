@@ -110,6 +110,7 @@ def recover(worker, profile):
     """Called under exclusive worker ownership, before any message can be consumed."""
     with locked() as q:
         q.worker, q.profile, q.heartbeat = worker, profile, timezone.now()
+        q.recovered = False
         Job.objects.filter(status=Job.CANCELLED).update(attempt=None)
         suspend(q, 'interrupted')
         for job in Job.objects.filter(status__in=Job.UNFINISHED):
@@ -207,6 +208,9 @@ def reserve(worker, capacity):
 def claim(worker, job_id, generation, token):
     with locked() as q:
         if not worker or worker != q.worker or q.paused or str(q.generation) != generation:
+            return
+        # A previously paused earlier job can become eligible between reservation and delivery.
+        if Job.objects.exclude(attempt=None).count() >= q.profile.get('capacity', 1):
             return
         job = Job.objects.filter(status=Job.QUEUED).first()
         if not job or str(job.id) != job_id or not job.dispatch or str(job.dispatch) != token:

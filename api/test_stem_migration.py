@@ -32,3 +32,34 @@ class StemMigrationTests(TransactionTestCase):
         restored = DynamicMix.objects.get(pk=dynamic.pk)
         self.assertEqual(restored.stem_files()['vocals'].name, dynamic.vocals_file.name)
         self.assertEqual(restored.source_track.source_file.file.name, source.file.name)
+
+    def test_interrupted_and_queued_before_checkpoint_support(self):
+        old = [('api', '0015_mix_inference_precision')]
+        executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
+        executor.migrate(old)
+        try:
+            apps = executor.loader.project_state(old).apps
+            source = apps.get_model('api', 'SourceFile').objects.create(file='uploads/legacy/example.wav')
+            track = apps.get_model('api', 'SourceTrack').objects.create(source_file=source)
+            fields = dict(source_track=track, separator='deformer', bitrate=0,
+                          separator_args={'mode': 12, 'checkpoint': 's', 'overlap': .35})
+            running = apps.get_model('api', 'StaticMix').objects.create(
+                **fields, drums=False, vocals=True, bass=False, other=False,
+                selected_parts='vocals,wind', status=1, inference_precision='fp16')
+            queued = apps.get_model('api', 'DynamicMix').objects.create(**fields, status=0)
+            done = apps.get_model('api', 'DynamicMix').objects.create(
+                **fields, status=2, inference_precision='fp32', vocals_file='separate/legacy/vocals.wav')
+        finally:
+            MigrationExecutor(connection).migrate(latest)
+        from .models import RenderQueue, RenderJob, DynamicMix
+        self.assertTrue(RenderQueue.objects.get().paused)
+        a, b = RenderJob.objects.all()
+        self.assertEqual((a.static_id, a.status, a.reason), (running.pk, 'Paused', 'legacy'))
+        self.assertTrue(a.restart_required)
+        self.assertEqual(a.specification['parts'], ['vocals', 'wind'])
+        self.assertEqual(a.specification['precision'], 'fp16')
+        self.assertEqual(a.committed, 0)
+        self.assertEqual((b.dynamic_id, b.status), (queued.pk, 'Queued'))
+        self.assertEqual(b.specification['args'], queued.separator_args)
+        self.assertEqual(DynamicMix.objects.get(pk=done.pk).vocals_file.name, done.vocals_file.name)
