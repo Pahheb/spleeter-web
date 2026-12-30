@@ -1,5 +1,7 @@
 import { DeformerOptions } from './MusicParts';
 
+export type InferencePrecision = 'fp16' | 'fp32';
+
 export type SeparatorFamily = 'deformer' | 'spleeter' | 'd3net' | 'xumx' | 'demucs' | 'bs_roformer';
 
 export type Separator =

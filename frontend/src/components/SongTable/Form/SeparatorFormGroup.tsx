@@ -14,10 +14,12 @@ import {
   LOSSY_OUTPUT_FORMATS,
   MAX_RANDOM_SHIFT,
 } from '../../../Constants';
-import { isDemucsOrTasnet, Separator, SeparatorFamily } from '../../../models/Separator';
+import { InferencePrecision, isDemucsOrTasnet, Separator, SeparatorFamily } from '../../../models/Separator';
 
 interface Props {
   className: string;
+  precision?: InferencePrecision;
+  handlePrecisionChange: (precision: InferencePrecision) => void;
   handleModelChange: (newModel: string, options?: DeformerOptions) => void;
   handleRandomShiftsChange: (newRandomShifts: number) => void;
   handleOutputFormatChange: (newOutputFormat: number) => void;
@@ -26,6 +28,7 @@ interface Props {
 interface State {
   enabled: boolean;
   zfturbo: boolean;
+  precision: Partial<Record<SeparatorFamily, { fp16: boolean; default: InferencePrecision }>>;
   options: DeformerOptions;
   /**
    * Selected separation model.
@@ -54,12 +57,48 @@ class SeparatorFormGroup extends React.Component<Props, State> {
     this.state = {
       enabled: false,
       zfturbo: false,
+      precision: {},
       options: defaultDeformer,
       selectedModel: DEFAULT_MODEL,
       selectedModelFamily: DEFAULT_MODEL_FAMILY,
       randomShifts: 0,
       output_format: DEFAULT_OUTPUT_FORMAT,
     };
+  }
+
+  renderPrecision(family: SeparatorFamily): JSX.Element {
+    const capability = this.state.precision[family];
+    if (!capability || !capability.fp16 || (family === 'deformer' && this.state.options.lowmem)) {
+      return <small className="form-text text-muted">Inference precision: FP32 on this configuration.</small>;
+    }
+    const explanation = (
+      <Tooltip id="precision-tooltip">
+        FP16 is faster and uses less GPU memory. FP32 preserves more numerical precision and takes more time and memory.
+        The worker uses FP32 if FP16 is unavailable.
+      </Tooltip>
+    );
+    return (
+      <Form.Group className="mt-2 mb-0" controlId="inference-precision">
+        <Form.Label>
+          Inference precision{' '}
+          <OverlayTrigger placement="top" overlay={explanation}>
+            <span tabIndex={0} aria-label="About inference precision">
+              <QuestionCircle />
+            </span>
+          </OverlayTrigger>
+        </Form.Label>
+        <Form.Control
+          as="select"
+          size="sm"
+          value={this.props.precision || capability.default}
+          onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+            this.props.handlePrecisionChange(event.target.value as InferencePrecision)
+          }>
+          <option value="fp16">Optimized (FP16){capability.default === 'fp16' ? ' — default' : ''}</option>
+          <option value="fp32">Reference (FP32){capability.default === 'fp32' ? ' — default' : ''}</option>
+        </Form.Control>
+      </Form.Group>
+    );
   }
 
   controller = new AbortController();
@@ -69,7 +108,11 @@ class SeparatorFormGroup extends React.Component<Props, State> {
       .then(r => r.json())
       .then(data => {
         if (!this.controller.signal.aborted) {
-          this.setState({ enabled: Boolean(data.deformer), zfturbo: Boolean(data.zfturbo) });
+          this.setState({
+            enabled: Boolean(data.deformer),
+            zfturbo: Boolean(data.zfturbo),
+            precision: data.precision || {},
+          });
         }
       })
       .catch(() => undefined);
@@ -316,7 +359,9 @@ class SeparatorFormGroup extends React.Component<Props, State> {
                     this.changeOptions({ ...this.state.options, lowmem: e.target.checked })
                   }
                 />
-                <small className="form-text text-muted">Decodes one stem at a time in FP32. May be slower.</small>
+                <small className="form-text text-muted">
+                  Uses FP32 and decodes one stem at a time by default. May be slower.
+                </small>
               </div>
             )}
             <small className="form-text text-muted">
@@ -331,6 +376,8 @@ class SeparatorFormGroup extends React.Component<Props, State> {
         {selectedModelFamily === 'spleeter' && spleeterVariantPicker}
         {selectedModelFamily === 'demucs' && demucsVariantPicker}
         {selectedModelFamily === 'bs_roformer' && bsRoformerVariantPicker}
+        {(selectedModelFamily === 'deformer' || selectedModelFamily === 'bs_roformer') &&
+          this.renderPrecision(selectedModelFamily)}
         {selectedModelFamily === 'demucs' && (
           <Form.Group className="mb-0 mt-2">
             <Form.Label id={randomShiftId}>

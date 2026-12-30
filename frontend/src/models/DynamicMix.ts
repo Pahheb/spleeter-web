@@ -12,6 +12,7 @@ export interface DynamicMix {
   stem_urls: Partial<Record<PartId, string>>;
   source_track: string;
   separator: Separator;
+  effective_precision?: string;
   separator_args?: Partial<DeformerOptions>;
   bitrate: number;
   random_shifts?: number;

@@ -119,6 +119,12 @@ const modelFormatter: ColumnFormatter<MixItem> = (cellContent, row) => {
       ) : (
         badge
       )}
+      {row.mix.effective_precision &&
+        (row.mix.separator === 'deformer' || row.mix.separator.startsWith('bs_roformer')) && (
+          <Badge className="ml-1" variant="light" title="Effective inference precision">
+            {row.mix.effective_precision.toUpperCase()}
+          </Badge>
+        )}
     </h5>
   );
 };

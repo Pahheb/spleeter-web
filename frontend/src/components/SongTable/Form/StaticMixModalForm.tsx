@@ -1,5 +1,6 @@
 import { DeformerOptions } from '../../../models/MusicParts';
 import * as React from 'react';
+import { InferencePrecision } from '../../../models/Separator';
 import { Form } from 'react-bootstrap';
 import { partsFor, labels } from '../../../models/PartId';
 import { SongData } from '../../../models/SongData';
@@ -9,6 +10,8 @@ import './MixModalForm.css';
 
 interface Props {
   song: SongData;
+  precision?: InferencePrecision;
+  handlePrecisionChange: (precision: InferencePrecision) => void;
   model: string;
   mode: number;
   selected: string[];
@@ -46,6 +49,8 @@ class StaticMixModalForm extends React.Component<Props> {
           handleModelChange={this.props.handleModelChange}
           handleRandomShiftsChange={handleRandomShiftsChange}
           handleOutputFormatChange={handleOutputFormatChange}
+          precision={this.props.precision}
+          handlePrecisionChange={this.props.handlePrecisionChange}
         />
         <Form.Group className="mt-3">
           <Form.Label>Parts to keep:</Form.Label>

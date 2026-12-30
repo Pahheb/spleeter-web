@@ -1,5 +1,6 @@
 import { DeformerOptions, defaultDeformer } from '../../../models/MusicParts';
 import axios from 'axios';
+import { InferencePrecision } from '../../../models/Separator';
 import * as React from 'react';
 import { Alert, Button, Modal } from 'react-bootstrap';
 import { DEFAULT_MODEL, DEFAULT_OUTPUT_FORMAT } from '../../../Constants';
@@ -22,6 +23,7 @@ interface State {
    */
   model: string;
   options: DeformerOptions;
+  precision: InferencePrecision | undefined;
   /**
    * Random shifts parameter (Demucs).
    */
@@ -49,6 +51,7 @@ class DynamicMixModal extends React.Component<Props, State> {
     this.state = {
       model: DEFAULT_MODEL,
       options: defaultDeformer,
+      precision: undefined,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
       isCreating: false,
@@ -63,6 +66,7 @@ class DynamicMixModal extends React.Component<Props, State> {
     this.setState({
       model: DEFAULT_MODEL,
       options: defaultDeformer,
+      precision: undefined,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
       isCreating: false,
@@ -96,6 +100,7 @@ class DynamicMixModal extends React.Component<Props, State> {
 
     const data = {
       source_track: this.props.song.id,
+      inference_precision: this.state.precision,
       separator: this.state.model,
       separator_args:
         this.state.model === 'deformer'
@@ -130,7 +135,8 @@ class DynamicMixModal extends React.Component<Props, State> {
   };
 
   handleModelChange = (newModel: string, options = defaultDeformer): void => {
-    this.setState({ model: newModel, options });
+    const precision = newModel === this.state.model && !options.lowmem ? this.state.precision : undefined;
+    this.setState({ model: newModel, options, precision });
     console.log('Model change:', newModel);
   };
 
@@ -164,6 +170,8 @@ class DynamicMixModal extends React.Component<Props, State> {
             handleModelChange={this.handleModelChange}
             handleRandomShiftsChange={this.handleRandomShiftsChange}
             handleOutputFormatChange={this.handleOutputFormatChange}
+            precision={this.state.precision}
+            handlePrecisionChange={precision => this.setState({ precision })}
           />
           {slowCpuModel && <Alert variant="warning">This model has very long CPU separation times.</Alert>}
           {errors.length > 0 && (

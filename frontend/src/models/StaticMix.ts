@@ -11,6 +11,7 @@ export interface StaticMix {
   parts: PartId[];
   source_track: string;
   separator: Separator;
+  effective_precision?: string;
   separator_args?: Partial<DeformerOptions>;
   random_shifts?: number;
   extra_info: string[];
