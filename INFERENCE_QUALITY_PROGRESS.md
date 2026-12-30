@@ -43,3 +43,9 @@ Paced 16 s BS six-stem FP16 synthetic comparisons finished at 50%, 25% and 37.5%
 ## Real Demucs recovery correction
 
 The first guarded real CPU v4 comparison disagreed with upstream by 0.007167 peak. The sinusoidal transformer draws a Python random position once per segment even for a zero-length shift range. Added those draws to the schedule and regression model. Real four-second v4 with two shifts and Fine-tuned with one shift across four members now match the seeded official output bit for bit after an interruption, coordinator restart and manual activation. Cache reads matched exactly. Rebuild as quality-v2 before preview validation.
+
+## Guarded trials and preview verification
+
+Added optional local sensor checks, a cumulative 12-hour output-directory budget and private runner checks. Both offline runner tests passed. Completed the guarded 50% Large two-pass BF16 synthetic bass request in 245.041 s with 2766 MiB peak GPU allocation and 74 C peak edge. This remains a private benchmark. No more trials on this hardware for this campaign.
+
+Built and started the isolated quality-v2 preview after saving the matching offline volume backup in ../perfdata/quality/preview-before.tar. Both forms passed live Chromium checks. After restarting the worker, three queued test jobs stayed inactive, in order, with the individual pause intact. Removed the disposable test data. All 13 original preview media checksums matched. No production changes.

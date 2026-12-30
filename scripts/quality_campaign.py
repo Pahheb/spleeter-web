@@ -89,7 +89,7 @@ def atomic(path, value):
     temp.replace(path)
 
 
-def execute(case, config, root, output):
+def execute(case, config, root, output, guard=False):
     model = case['model']
     fission = model.startswith(('v1-', 'dereverb-'))
     source = root / case['mix']
@@ -98,7 +98,7 @@ def execute(case, config, root, output):
     weights = {str(p): fingerprint(Path(p)) for p in case['weights']}
     if not weights or not case['runtime']:
         raise ValueError('Specify exact weights and an immutable runtime identifier')
-    recipe = dict(case=case, config=config, mix=fingerprint(source), truth=files, weights=weights,
+    recipe = dict(guard=guard, case=case, config=config, mix=fingerprint(source), truth=files, weights=weights,
                   code={str(p): fingerprint(p) for p in (Path(__file__), Path('api/quality.py'),
                         Path('api/benchmark.py'), Path('scripts/benchmark_fission.py'),
                         *sorted(Path('api/separators').rglob('*.py')))})
@@ -122,8 +122,12 @@ def execute(case, config, root, output):
         cmd += case['flags'] + config['flags']
         start = time.monotonic()
         with (target / 'worker.log').open('w') as stream:
-            subprocess.run(cmd, check=True, stdout=stream, stderr=subprocess.STDOUT)
-        elapsed = time.monotonic() - start
+            if guard:
+                from scripts.quality_guard import guarded, remaining_seconds
+                elapsed = guarded(cmd, stream, target, remaining_seconds(output))
+            else:
+                subprocess.run(cmd, check=True, stdout=stream, stderr=subprocess.STDOUT)
+                elapsed = time.monotonic() - start
         reports = [json.loads(line) for line in (target / 'worker.log').read_text().splitlines()
                    if line.startswith('{')]
         report = reports[0]
@@ -210,19 +214,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--guard-780m', action='store_true', help='Require local Linux AMD sensors and 12 h budget')
     args = parser.parse_args()
     settings = json.loads(args.manifest.read_text())
     args.output.mkdir(parents=True, exist_ok=True)
+    if len({x['name'] for x in settings['settings']}) != len(settings['settings']):
+        parser.error('Use unique setting names')
+    if settings['baseline'] not in {x['name'] for x in settings['settings']}:
+        parser.error('The baseline must be one of the tested settings')
     groups = {}
     seen = set()
     for i, clip in enumerate(settings['clips']):
         case = dict(settings['common'], **clip)
+        if set(clip) & {'weights', 'runtime', 'model', 'flags', 'groups'}:
+            parser.error('Use the same model, runtime, flags and grouping across clips')
         if case['track'] in seen:
             parser.error('Use independent tracks for screening and validation')
         seen.add(case['track'])
         bucket = groups.setdefault(case['split'], [])
         for config in settings['settings'][::1 if i % 2 == 0 else -1]:
-            row = execute(case, config, args.manifest.parent, args.output)
+            row = execute(case, config, args.manifest.parent, args.output, args.guard_780m)
             bucket.append(row)
             print(row['id'], row['track'], row['setting'], flush=True)
             atomic(args.output / 'summary.json', {k: dict(pairs=paired(v, settings['baseline']),
