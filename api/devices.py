@@ -11,6 +11,8 @@ def requested(model, legacy_cpu):
         family = 'SPLEETER'
     elif model.startswith('bs_roformer'):
         family = 'BS_ROFORMER'
+    elif model.startswith('stem_fission_'):
+        family = 'STEM_FISSION'
     elif model == 'deformer':
         family = 'DEFORMER'
     else:

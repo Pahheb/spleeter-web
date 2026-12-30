@@ -1,4 +1,5 @@
 """Transactional render state. Neither HTTP nor a broker message is a worker lease."""
+from . import fission as sf
 import contextlib
 import hashlib
 import os
@@ -57,7 +58,7 @@ def fingerprint(field):
 
 def worker_profile():
     # Allowlist only inference controls. Never copy credentials into a request or database.
-    keys = ['SEPARATION_DEVICE', 'DEMUCS_SEGMENT_SIZE', 'SELECTIVE_DECODING',
+    keys = ['STEM_FISSION_DEVICE', 'SEPARATION_DEVICE', 'DEMUCS_SEGMENT_SIZE', 'SELECTIVE_DECODING',
             'BS_ROFORMER_ACCUMULATION_DEVICE', 'BS_ROFORMER_COMPILE', 'DEFORMER_LOW_MEMORY',
             'DEFORMER_LOWMEM_BATCH_SIZE', 'DEFORMER_SLICE_ELEMENTS', 'DEFORMER_SLOTS_PER_DECODE',
             'DEFORMER_ATTENTION_ROWS', 'DEFORMER_MLP_ROWS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS',
@@ -67,7 +68,7 @@ def worker_profile():
     env = {key: os.getenv(key, '') for key in keys}
     env['SEPARATION_DEVICE'] = env['SEPARATION_DEVICE'] or ('cpu' if settings.CPU_SEPARATION else 'cuda')
     env['SELECTIVE_DECODING'] = env['SELECTIVE_DECODING'] or '1'
-    return dict(env=env, cache=bool(os.getenv('NATIVE_CACHE_DIR')))
+    return dict(env=env, fission=sf.worker_capabilities(), cache=bool(os.getenv('NATIVE_CACHE_DIR')))
 
 
 def uses_accelerator(profile):
@@ -92,6 +93,10 @@ def enqueue(mix, q, digest):
                 args=mix.separator_args, bitrate=mix.bitrate, precision=mix.inference_precision,
                 parts=None if kind == 'dynamic' else mix.parts(), source=digest,
                 profile=q.profile or worker_profile())
+    if mix.separator in sf.MODELS:
+        spec['fission'] = sf.plan(mix.separator, mix.separator_args, spec['parts'] or mix.parts())
+        spec['resolved_precision'] = (spec['profile']['fission'][0] if mix.inference_precision == 'auto'
+                                      else mix.inference_precision)
     return Job.objects.create(source=mix.source_track, specification=spec, **{kind: mix})
 
 
@@ -191,6 +196,13 @@ def control(job_id, action, digest=None):
             job.restart_required = False
             job.status, job.reason, job.error, job.finished = Job.QUEUED, '', '', None
             job.specification.update(source=digest, profile=q.profile or worker_profile())
+            spec = job.specification
+            if spec['separator'] in sf.MODELS:
+                choices = spec['profile'].get('fission', [])
+                if not choices:
+                    raise Conflict('Enable the Stem Fission worker first.')
+                spec['resolved_precision'] = choices[0] if spec['precision'] == 'auto' else spec['precision']
+                spec['fission'] = sf.plan(spec['separator'], spec['args'], spec['parts'] or job.target.parts())
             projection(job, TaskStatus.QUEUED, effective_precision='', date_finished=None, error='')
             transaction.on_commit(lambda: discard(previous))
         else:

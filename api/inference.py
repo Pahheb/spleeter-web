@@ -35,7 +35,7 @@ def run_separation(mix, source, destination, parts=None):
     if render:
         spec = render.specification
         job.update(separator=spec['separator'], args=spec['args'], bitrate=spec['bitrate'],
-                   precision=spec['precision'], attempt=str(render.attempt), parent=os.getpid(),
+                   precision=spec.get('resolved_precision', spec['precision']), attempt=str(render.attempt), parent=os.getpid(),
                    profile=spec['profile'])
     with tempfile.TemporaryDirectory() as tmp:
         # Wrappers which use pathlib cannot consume signed storage URLs.
@@ -72,7 +72,9 @@ def run_separation(mix, source, destination, parts=None):
                     env.pop(key, None)
             if not job['profile']['cache']:
                 env.pop('NATIVE_CACHE_DIR', None)
-        process = subprocess.Popen([sys.executable, '-m', 'api.inference', str(request)],
+        from . import fission as sf
+        executable = sf.interpreter() if job['separator'] in sf.MODELS else sys.executable
+        process = subprocess.Popen([executable, '-m', 'api.inference', str(request)],
                                    start_new_session=True, env=env)
         try:
             while True:
@@ -130,7 +132,7 @@ def separate(job, precision_report=None):
     if precision_report is not None:
         precision_report.write_text(policy.precision if policy else 'fp32')
     tuning = os.getenv('ROCM_TUNING_FILE')
-    if device == 'rocm' and tuning and policy and policy.precision == 'fp32':
+    if not job['separator'].startswith('stem_fission_') and device == 'rocm' and tuning and policy and policy.precision == 'fp32':
         from .tuning import replay_tuning
         replay_tuning(tuning)
     if job.get('attempt') and policy:

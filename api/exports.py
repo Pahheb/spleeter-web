@@ -1,4 +1,5 @@
 """Streaming downloads and bounded server-side mixdown of saved stems."""
+from . import fission as sf
 import math
 import shutil
 import subprocess
@@ -53,10 +54,10 @@ class StemArchive(APIView):
     def get(self, request, id):
         mix = completed(id)
         files = mix.stem_files()
-        if not files or not set(files).issubset(stems.LEGACY + stems.NATIVE):
+        if not files or not set(files).issubset(stems.LEGACY + stems.NATIVE + stems.available(sf.DEREVERB, {})):
             return JsonResponse({'error': 'Missing or invalid stems'}, status=409)
-        if mix.separator == stems.DEFORMER and set(files) != set(mix.parts()):
-            return JsonResponse({'error': 'Incomplete DeFormer separation'}, status=409)
+        if mix.separator in (stems.DEFORMER, *sf.MODELS) and set(files) != set(mix.parts()):
+            return JsonResponse({'error': 'Incomplete separation'}, status=409)
         response = StreamingHttpResponse(archive(files, output_format_to_ext(mix.bitrate)),
                                          content_type='application/zip')
         response['Content-Disposition'] = f'attachment; filename="{mix.pk}.zip"'
@@ -103,7 +104,7 @@ class MixExport(APIView):
         mix = completed(id)
         files = mix.stem_files()
         gains = request.data.get('gains') if isinstance(request.data, dict) else None
-        if (mix.separator != stems.DEFORMER or set(files) != set(mix.parts())
+        if (mix.separator not in (stems.DEFORMER, *sf.MODELS) or set(files) != set(mix.parts())
                 or not isinstance(gains, dict)
                 or set(gains) != set(files)
                 or any(type(g) not in (int, float) or not 0 <= g <= 1 or not math.isfinite(g)

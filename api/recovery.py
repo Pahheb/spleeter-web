@@ -1,3 +1,4 @@
+from . import fission as sf
 import os
 import re
 import urllib.parse
@@ -31,14 +32,14 @@ Parsing is lossy (filenames were sanitized with get_valid_filename), so recovere
 metadata is a best-effort starting point that the user reviews before importing.
 """
 
-KNOWN_SEPARATORS = frozenset([stems.DEFORMER, SPLEETER, SPLEETER_PIANO, D3NET, XUMX] +
+KNOWN_SEPARATORS = frozenset([*sf.MODELS, stems.DEFORMER, SPLEETER, SPLEETER_PIANO, D3NET, XUMX] +
                              BS_ROFORMER_FAMILY + DEMUCS_FAMILY)
 PIANO_SEPARATORS = frozenset(
     [SPLEETER_PIANO, BS_ROFORMER_5S_PIANO, BS_ROFORMER_6S])
 GUITAR_SEPARATORS = frozenset([BS_ROFORMER_5S_GUITAR, BS_ROFORMER_6S])
 
-STEM_NAMES = frozenset(stems.LEGACY + stems.NATIVE)
-STEM_ORDER = ['vocals', 'drums', 'bass', 'piano', 'guitar', 'other', *stems.NATIVE[4:]]
+STEM_NAMES = frozenset(stems.LEGACY + stems.NATIVE + stems.available(sf.DEREVERB, {}))
+STEM_ORDER = ['vocals', 'drums', 'bass', 'piano', 'guitar', 'other', *stems.NATIVE[4:], *stems.available(sf.DEREVERB, {})]
 
 # Inverse of OutputFormat labels used in mix filename suffixes
 BITRATE_DISPLAY_TO_VALUE = {
@@ -101,7 +102,17 @@ def parse_mix_suffix(suffix):
         separator_args = {}
     else:
         separator = tokens[1]
-        if separator == stems.DEFORMER:
+        if separator in sf.MODELS:
+            try:
+                args = dict(quality=tokens[2])
+                if tokens[3] not in ('auto', 'fp32', 'bf16', 'fp16'):
+                    return None
+                if separator == sf.DEREVERB:
+                    args['input'] = tokens[4].replace('_', '/', 1)
+                separator_args = sf.options(separator, args)
+            except (ValueError, IndexError):
+                return None
+        elif separator == stems.DEFORMER:
             try:
                 separator_args = stems.deformer_args(dict(
                     checkpoint=tokens[2], mode=int(tokens[3].removesuffix('s')),
@@ -148,7 +159,8 @@ def parse_mix_suffix(suffix):
         'separator': separator,
         'separator_args': separator_args,
         'bitrate': bitrate,
-        'normalized': normalized
+        'normalized': normalized,
+        **({'inference_precision': tokens[3]} if separator in sf.MODELS else {})
     }
 
 
@@ -302,6 +314,18 @@ def parse_mix_dir(dir_id):
         mix_type = 'dynamic'
         parts = [stem for stem in STEM_ORDER if stem in stem_files]
 
+    if any(p['separator'] in sf.MODELS for p in parses):
+        if primary['separator'] not in sf.MODELS or any(not p['parsed'] or any(
+                p.get(key) != primary.get(key) for key in ('separator', 'separator_args', 'bitrate', 'inference_precision'))
+                for p in parses):
+            return None
+        allowed = stems.available(primary['separator'], primary['separator_args'])
+        if mix_type == 'dynamic':
+            if set(stem_files) != set(allowed) or len(files) != len(allowed):
+                return None
+            parts = list(allowed)
+        elif primary['separator'] == sf.DEREVERB or not set(parts) < set(allowed):
+            return None
     if any(p['separator'] == stems.DEFORMER for p in parses):
         if primary['separator'] != stems.DEFORMER:
             return None
@@ -341,6 +365,7 @@ def parse_mix_dir(dir_id):
         'normalized': primary['normalized'],
         'separator': primary['separator'],
         'separator_args': primary['separator_args'],
+        'inference_precision': primary.get('inference_precision', ''),
         'bitrate': primary['bitrate'],
         'date': file_mtime(os.path.join(dir_path, files[0]))
     }
@@ -595,7 +620,7 @@ def import_mix(item):
                 mix = StaticMix(id=dir_id,
                                 celery_id=None,
                                 separator=info['separator'],
-                                separator_args=info['separator_args'],
+                                separator_args=info['separator_args'], inference_precision=info['inference_precision'],
                                 bitrate=info['bitrate'],
                                 source_track=track,
                                 vocals='vocals' in info['parts'],
@@ -621,7 +646,7 @@ def import_mix(item):
                 mix = DynamicMix(id=dir_id,
                                  celery_id=None,
                                  separator=info['separator'],
-                                 separator_args=info['separator_args'],
+                                 separator_args=info['separator_args'], inference_precision=info['inference_precision'],
                                  bitrate=info['bitrate'],
                                  source_track=track,
                                  status=TaskStatus.DONE,

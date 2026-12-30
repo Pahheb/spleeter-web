@@ -98,3 +98,189 @@ def bounded_attention(limit):
                                           for a, b, c in zip(*(t.split(rows) for t in args))])
             return func(*args, **kwargs)
     return Bounded()
+
+
+def limit_rows(model, tokens=8192):
+    """Bound intermediate feed-forward buffers without changing attention context."""
+    import torch
+    from stem_fission.separator import SpectralAttention, TransformerBlock
+
+    def sliced(forward, axis):
+        def run(x, *args):
+            # SpectralAttention is frame independent. Axial blocks are batch independent.
+            rows = max(1, tokens // (1025 if axis else x.size(1)))
+            if x.size(axis) <= rows:
+                return forward(x, *args)
+            return torch.cat([forward(piece, *args) for piece in x.split(rows, dim=axis)], dim=axis)
+        return run
+
+    for network in model.separators.values():
+        for layer in network.modules():
+            if isinstance(layer, SpectralAttention):
+                layer.forward = sliced(layer.forward, 1)
+            elif isinstance(layer, TransformerBlock):
+                layer.forward = sliced(layer.forward, 0)
+
+
+def load(config, missing, device, precision, boundary):
+    import torch
+    from stem_fission import StemSeparator, MODELS
+    from .fission_weights import provision
+
+    variant = config['model']
+    spec = MODELS[variant]
+    dtype = {'bf16': torch.bfloat16, 'fp32': torch.float32, 'fp16': torch.float16}[precision]
+    weights = [spec.encoder_weights, *(path for group, path in spec.separator_weights.items()
+                                       if set(group).intersection(missing))]
+    if not set(weights).issubset(config['weights']):
+        raise ValueError('Stem Fission release does not match the saved weight manifest')
+    folder = None
+    for name in weights:
+        folder = provision(name, boundary).parent
+    boundary()
+    model = StemSeparator.from_pretrained(variant, stems=missing, device=device, dtype=dtype,
+                                           quality=config['quality'], weights_dir=folder)
+    if (model.overlap != config['factor'] or model.extend_edges != config['extend']
+            or (variant == 'v1-Large' and model.passes != config['passes'])):
+        raise ValueError('Incompatible upstream inference configuration')
+    for network in [model.encoder, *model.separators.values()]:
+        if any(p.dtype != dtype or p.device.type != device for p in network.parameters()):
+            raise RuntimeError('Unexpected parameter device or precision')
+    return model
+
+
+def pin(session, hits, frames):
+    """Snapshot reused native estimates before committing new windows.
+
+    Cache and checkpoints can be on different volumes. Keep private verified
+    copies only for partially cached renders, until normal job cleanup.
+    """
+    import os
+    import numpy as np
+    from api import native_cache, render_queue as rq
+
+    session.folder.mkdir(parents=True, exist_ok=True)
+    saved = session.job.execution.get('pins', {})
+    pins = {}
+    for name in saved or hits:
+        if name not in sf.INSTRUMENTS:
+            raise rq.Incompatible('Invalid pinned instrument')
+        target = session.folder / f'{name}.cached'
+        if saved:
+            if (not target.is_file() or target.is_symlink() or target.stat().st_size != frames * 8
+                    or native_cache.digest(target) != saved[name]):
+                raise rq.Incompatible(f'Damaged cached dependency {name}. Restart this render.')
+            hits[name] = np.memmap(target, mode='c', dtype='<f4', shape=(2, frames))
+            pins[name] = saved[name]
+        else:
+            stage = target.with_suffix('.part')
+            with stage.open('wb') as stream:
+                hits[name].tofile(stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            stage.replace(target)
+            pins[name] = native_cache.digest(target)
+    if pins:
+        rq.sync_directory(session.folder)
+    return pins
+
+
+class FissionSeparator:
+    session = None
+
+    def __init__(self, model, args, device, bitrate, performance):
+        self.model = model
+        self.args = sf.options(model, args)
+        self.device = device
+        self.bitrate = bitrate
+        self.performance = performance
+
+    def boundary(self):
+        if self.session:
+            self.session.boundary()
+
+    def create_static_mix(self, parts, input_path, output_path):
+        selected = [key for key, keep in parts.items() if keep]
+        values, rate = self.sources(input_path, selected)
+        encode(output_path, {None: sum(values.values())}, rate, self.bitrate, self.boundary)
+
+    def separate_into_parts(self, input_path, output_path):
+        from api.stems import available
+        values, rate = self.sources(input_path, available(self.model, self.args))
+        encode(output_path, values, rate, self.bitrate, self.boundary)
+
+    def sources(self, source, requested):
+        import hashlib
+        import os
+        import torch
+        import stem_fission
+        from api import native_cache, render_queue as rq
+        from api.performance import positive
+
+        config = sf.plan(self.model, self.args, requested)
+        session = self.session
+        if session and session.job.specification.get('fission') != config:
+            raise rq.Incompatible('Stem Fission request changed. Restore the matching worker or restart.')
+        wave, rate = decode(source)
+        frames = wave.size(-1)
+        hip = bool(self.device == 'cuda' and torch.version.hip)
+        rows = 8192 if hip else 0
+        package = Path(stem_fission.__file__).parent
+        files = [__file__, sf.__file__, *sorted(package.glob('*.py'))]
+        # Only the group-specific network hashes enter individual cache keys.
+        geometry = {k: v for k, v in config.items() if k not in ('requested', 'required', 'weights', 'quality')}
+        identity = {}
+        key, _ = native_cache.identity(source, wave, self.device, self.model,
+            dict(policy=vars(self.performance), rate=rate, rows=rows, sdpa_limit=2**24 if hip else 0),
+            files, geometry=geometry, evidence=identity)
+        if session:
+            session.identity.update(identity, configuration=config)
+            session.verify()
+        cache = None
+        if os.getenv('NATIVE_CACHE_DIR'):
+            try:
+                cache = native_cache.NativeCache(os.environ['NATIVE_CACHE_DIR'], positive('NATIVE_CACHE_MIB', 4096) * 2**20)
+            except OSError:
+                LOG.warning('Native cache unavailable', exc_info=True)
+        required = config['required']
+        groups = [tuple(required)] if self.model == sf.SMALL else [(name,) for name in required]
+        keys = {}
+        hits = {}
+        for group in groups:
+            hashes = [sha for name, sha in config['weights'].items()
+                      if self.model != sf.LARGE or '-encoder-' in name or f'-{group[0]}-' in name]
+            keys[group] = hashlib.sha256((key + ''.join(hashes)).encode()).hexdigest()
+            if cache and not (session and session.job.execution):
+                hits.update(native_cache.lookup(cache, keys[group], group, frames) or {})
+        pins = {}
+        if session and (session.job.execution or (hits and len(hits) < len(required))):
+            pins = pin(session, hits, frames)
+        missing = [k for k in required if k not in hits]
+        values = {k: torch.from_numpy(v) for k, v in hits.items()}
+        if missing:
+            from contextlib import nullcontext
+            model = load(config, missing, self.device, self.performance.precision, self.boundary)
+            if session:
+                checkpointed(model, dict(config, pins=pins), session)
+            if rows:
+                limit_rows(model, rows)
+            with bounded_attention(2**24) if hip else nullcontext():
+                outputs = model.separate(wave, rate)
+            del model
+            self.boundary()
+            if set(outputs) != set(missing) or any(t.shape != (2, frames) or t.dtype != torch.float32
+                                                   or not torch.isfinite(t).all() for t in outputs.values()):
+                raise ValueError('Invalid native Stem Fission estimates')
+            values.update(outputs)
+            if cache:
+                for group in groups:
+                    if group[0] in outputs:
+                        native_cache.publish(cache, keys[group], group, frames, outputs)
+        mixture = wave.expand(2, -1)
+        if self.model == sf.LARGE and 'other' in requested:
+            values['other'] = mixture - sum(values[k] for k in sf.INSTRUMENTS)
+        elif self.model == sf.DEREVERB:
+            values['dry_vocals'] = values['vocals']
+            values['reverb'] = mixture - values['vocals']
+        self.boundary()
+        return {key: values[key] for key in requested}, rate

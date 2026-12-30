@@ -1,4 +1,5 @@
 from sys import platform
+from . import fission as sf
 import uuid
 from django.db import transaction
 from django.utils import timezone
@@ -279,7 +280,7 @@ class ModelCapabilitiesView(APIView):
     def get(self, request):
         from .job_precision import advertised
 
-        return JsonResponse({'precision': advertised(settings.CPU_SEPARATION),
+        return JsonResponse({'stem_fission': sf.capabilities(), 'precision': advertised(settings.CPU_SEPARATION),
                              'deformer': settings.DEFORMER_ENABLED,
                              'zfturbo': settings.DEFORMER_ENABLED and settings.DEFORMER_ZFTURBO,
                              'overlap': settings.DEFORMER_OVERLAP})
@@ -293,7 +294,8 @@ class MixCreateView(generics.ListCreateAPIView):
                 str(message) for errors in serializer.errors.values() for message in errors
             ]}, status=400)
         try:
-            digest = rq.fingerprint(serializer.validated_data['source_track'].source_file.file)
+            data = serializer.validated_data
+            digest = rq.fingerprint(sf.source_file(data['source_track'], data['separator'], data['separator_args']))
             with rq.locked() as queue:
                 if not queue.profile:
                     return JsonResponse({'status': 'error', 'errors': [
@@ -316,6 +318,10 @@ class MixDeleteMixin:
         from rest_framework.response import Response
         with rq.locked():
             mix = self.get_object()
+            kind = 'static' if isinstance(mix, StaticMix) else 'dynamic'
+            if RenderJob.objects.filter(source=mix.source_track, status__in=RenderJob.UNFINISHED,
+                                        specification__args__input=f'{kind}/{mix.pk}').exists():
+                return Response({'error': 'Cancel the dependent vocal render first.'}, status=409)
             if hasattr(mix, 'render'):
                 job = mix.render
                 if job.status in RenderJob.UNFINISHED:

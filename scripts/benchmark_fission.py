@@ -15,6 +15,7 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--precision', choices=['bf16', 'fp16', 'fp32'], default='bf16')
     parser.add_argument('--quality')
+    parser.add_argument('--rows', type=int)
     parser.add_argument('--bounded', action='store_true')
     parser.add_argument('--cool', action='store_true')
     parser.add_argument('--stems', nargs='+')
@@ -50,11 +51,14 @@ def main():
     model = stem_fission.StemSeparator.from_pretrained(
         args.model, quality=args.quality, device=device, dtype=dtype, stems=args.stems, weights_dir=folder)
     print('load', stamp() - start, 'dtype', next(model.encoder.parameters()).dtype, flush=True)
+    if args.rows:
+        from api.separators.stem_fission_separator import limit_rows
+        limit_rows(model, args.rows)
     if args.cool and device == 'cuda':
         # Optional spacing for guarded validation. Timings include these delays.
         def pace(module, inputs, output):
             stamp()
-            time.sleep(0.13)
+            time.sleep(0.02 if args.rows else 0.13)
         for network in [model.encoder, *model.separators.values()]:
             for layer in network.modules():
                 if type(layer).__name__ in ('EncoderBlock', 'TransformerBlock', 'SpectralAttention', 'Adapter'):

@@ -1,3 +1,4 @@
+from . import fission as sf
 import os
 import os.path
 import shutil
@@ -36,6 +37,11 @@ LEGACY_SEPARATORS = {D3NET, XUMX}
 def get_separator(separator: str, separator_args: Dict, bitrate: int,
                   cpu_separation: bool, performance=None):
     """Returns separator object for corresponding source separation model."""
+    if separator in sf.MODELS:
+        if not settings.STEM_FISSION_ENABLED:
+            raise ValueError('Stem Fission is disabled on this worker')
+        from .separators.stem_fission_separator import FissionSeparator
+        return FissionSeparator(separator, separator_args, 'cpu' if cpu_separation else 'cuda', bitrate, performance)
     if separator == stems.DEFORMER:
         from .separators.deformer_separator import DeformerSeparator
         if not settings.DEFORMER_ENABLED:
@@ -165,7 +171,7 @@ def create_mix(job):
     parts = None if job.dynamic_id else {key: key in spec['parts'] for key in available}
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        source = mix.source_track.source_file.file
+        source = sf.source_file(mix.source_track, spec['separator'], spec['args'])
         if settings.DEFAULT_FILE_STORAGE == 'api.storage.FileSystemStorage':
             path = source.path
         else:

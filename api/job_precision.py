@@ -1,4 +1,5 @@
 """Policy for new mix jobs. Effective precision is resolved inside the inference child."""
+from . import fission as sf
 import logging
 import os
 from dataclasses import replace
@@ -12,11 +13,13 @@ AUTO = 'auto'
 FP16 = 'fp16'
 FP32 = 'fp32'
 VALIDATED_ARCHES = {'gfx1103'}
-SELECTABLE = ((AUTO, 'Automatic'), (FP16, 'Optimized (FP16)'), (FP32, 'Reference (FP32)'))
+SELECTABLE = ((AUTO, 'Automatic'), ('bf16', 'BF16'), (FP16, 'Optimized (FP16)'), (FP32, 'Reference (FP32)'))
 EFFECTIVE = ((FP16, 'FP16'), (FP32, 'FP32'), ('bf16', 'BF16'))
 
 
 def family_for(separator):
+    if separator in sf.MODELS:
+        return 'STEM_FISSION'
     if separator == 'deformer':
         return 'DEFORMER'
     if separator.startswith('bs_roformer'):
@@ -51,6 +54,13 @@ def job_policy(separator, args, selection, backend):
     family = family_for(separator)
     if not family:
         return None
+    if separator in sf.MODELS:
+        import torch
+        bf16 = backend != 'cpu' and torch.cuda.is_bf16_supported()
+        chosen = ('bf16' if bf16 else FP32) if selection == AUTO else selection
+        if chosen != FP32 and not (bf16 and chosen == 'bf16'):
+            raise ValueError(f'Stem Fission {chosen} unavailable on {backend}')
+        return Inference(chosen, 'native', 'reference')
     if not selection:
         # Legacy queued rows keep their previous worker policy.
         return Inference.read(family)

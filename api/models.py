@@ -1,3 +1,4 @@
+from . import fission as sf
 import os
 import uuid
 from io import BytesIO
@@ -78,6 +79,7 @@ DEMUCS_FAMILY = [
 ]
 
 SEP_CHOICES = [
+    *sf.LABELS.items(),
     (stems.DEFORMER, 'DeFormer'),
     (SPLEETER, 'Spleeter'),
     (SPLEETER_PIANO, 'Spleeter with Piano'),
@@ -352,6 +354,8 @@ class StaticMix(models.Model):
         parts = ','.join(parts_lst)
 
         label = stems.suffix(self.separator_args) if self.separator == stems.DEFORMER else self.separator
+        if self.separator in sf.MODELS:
+            label = sf.suffix(self)
         suffix = f'{self.get_bitrate_display()},{label}'
         if self.separator in DEMUCS_FAMILY:
             random_shifts = self.separator_args['random_shifts']
@@ -377,6 +381,8 @@ class StaticMix(models.Model):
 
     def get_extra_info(self):
         """Get extra information about the mix"""
+        if self.separator in sf.MODELS:
+            return [self.get_bitrate_display(), self.separator_args['quality'].title()]
         if self.separator == stems.DEFORMER:
             return stems.extra_info(self)
         if self.separator == SPLEETER:
@@ -514,6 +520,8 @@ class DynamicMix(models.Model):
         Produce a string describing the separator model and random shift value:
         "[Demucs, 0]"
         """
+        if self.separator in sf.MODELS:
+            return f'[{self.get_bitrate_display()},{sf.suffix(self)}]'
         if self.separator == stems.DEFORMER:
             return f'[{self.get_bitrate_display()},{stems.suffix(self.separator_args)}]'
         if self.separator == SPLEETER or self.separator == SPLEETER_PIANO:
@@ -583,6 +591,8 @@ class DynamicMix(models.Model):
 
     def get_extra_info(self):
         """Get extra information about the mix"""
+        if self.separator in sf.MODELS:
+            return [self.get_bitrate_display(), self.separator_args['quality'].title()]
         if self.separator == stems.DEFORMER:
             return stems.extra_info(self)
         if self.separator == SPLEETER:
@@ -682,7 +692,7 @@ class RenderJob(models.Model):
 
     @property
     def resumable(self):
-        return self.specification['separator'] in (*BS_ROFORMER_FAMILY, stems.DEFORMER)
+        return self.specification['separator'] in (*BS_ROFORMER_FAMILY, stems.DEFORMER, *sf.MODELS)
 
     @property
     def target(self):

@@ -1,4 +1,5 @@
 """Stable API identifiers. Each output is a disjoint set of native sources."""
+from . import fission as sf
 import math
 
 DEFORMER = 'deformer'
@@ -8,6 +9,7 @@ NATIVE = ('drums', 'bass', 'vocals', 'piano', 'ac_guitar', 'e_guitar', 'wind',
 BASE = ('vocals', 'other', 'bass', 'drums')
 LEGACY = BASE + ('guitar', 'piano')
 VARIANTS = {
+    sf.DEREVERB: ('dry_vocals', 'reverb'),
     'spleeter_5stems': BASE + ('piano',),
     'bs_roformer_5s_piano': BASE + ('piano',),
     'bs_roformer_5s_guitar': BASE + ('guitar',),

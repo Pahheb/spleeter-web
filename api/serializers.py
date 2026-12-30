@@ -1,3 +1,4 @@
+from . import fission as sf
 from django.conf import settings
 from django.db.models import Q
 from rest_framework import serializers
@@ -105,6 +106,20 @@ def validate_args(data):
         raise serializers.ValidationError({'separator': 'This separator is no longer available.'})
     if not isinstance(args, dict):
         raise serializers.ValidationError({'args': 'Expected a dictionary of model options.'})
+    if separator in sf.MODELS:
+        capability = sf.capabilities().get(separator)
+        if not capability:
+            raise serializers.ValidationError({'separator': 'Enable the optional Stem Fission worker first.'})
+        if data['inference_precision'] not in (AUTO, *capability['precisions']):
+            raise serializers.ValidationError({'inference_precision': 'Unsupported Stem Fission precision.'})
+        try:
+            data['separator_args'] = sf.options(separator, args)
+            sf.source_file(data['source_track'], separator, data['separator_args'])
+        except ValueError as exc:
+            raise serializers.ValidationError({'args': str(exc)})
+        return
+    if data['inference_precision'] == 'bf16':
+        raise serializers.ValidationError({'inference_precision': 'BF16 is unavailable for this model.'})
     if separator == stems.DEFORMER:
         if not settings.DEFORMER_ENABLED:
             raise serializers.ValidationError({'args': 'Enable the optional DeFormer worker first.'})
@@ -161,6 +176,8 @@ class FullStaticMixSerializer(LiteStaticMixSerializer):
 
     def validate(self, data):
         validate_args(data)
+        if data['separator'] == sf.DEREVERB:
+            raise serializers.ValidationError({'separator': 'Use a dynamic vocal processing result.'})
         available = stems.available(data['separator'], data['separator_args'])
         parts = data.pop('parts', None)
         if parts is None and data['separator'] != stems.DEFORMER:

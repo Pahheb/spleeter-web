@@ -1,4 +1,5 @@
 """Public render state deliberately excludes filenames, environment and worker tokens."""
+from . import fission as sf
 from datetime import timedelta
 
 from django.db import transaction
@@ -48,7 +49,9 @@ class QueueView(APIView):
             if id:
                 digest = None
                 if action == 'restart':
-                    digest = rq.fingerprint(Job.objects.get(id=id).source.source_file.file)
+                    job = Job.objects.get(id=id)
+                    spec = job.specification
+                    digest = rq.fingerprint(sf.source_file(job.source, spec['separator'], spec['args']))
                 rq.control(id, action, digest)
             else:
                 rq.global_action(action, request.data.get('generation'))

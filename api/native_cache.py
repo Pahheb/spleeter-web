@@ -44,7 +44,7 @@ def identity(source, wave, device, model, options, files, *, geometry=None, evid
     data = dict(source=digest(source), model=model, options=options,
                 decoded=decoded.hexdigest(), shape=pcm.shape, dtype=str(pcm.dtype),
                 dependencies={name: version(name) for name in (
-                    ('torchaudio',) if model == 'deformer' else ('rotary-embedding-torch', 'einops'))},
+                    ('torchaudio',) if model == 'deformer' or model.startswith('stem_fission_') else ('rotary-embedding-torch', 'einops'))},
                 files=[digest(path) for path in files],
                 policy=digest(Path(__file__).with_name('performance.py')),
                 torch=torch.__version__, threads=torch.get_num_threads(),
@@ -200,3 +200,21 @@ def cached(key, names, frames, compute):
             raise
         LOG.warning('Could not read native cache, bypassing it', exc_info=True)
         return compute()
+
+
+def lookup(cache, key, names, frames):
+    """Read one complete prediction group without forcing a full-model miss."""
+    try:
+        return cache._read(key, names, frames, len(names) * 8 * frames)
+    except OSError:
+        LOG.warning('Could not read native prediction group', exc_info=True)
+        return None
+
+
+def publish(cache, key, names, frames, values):
+    size = len(names) * 8 * frames
+    if size <= cache.limit:
+        try:
+            cache._write(key, names, frames, size, values)
+        except OSError:
+            LOG.warning('Could not persist native prediction group', exc_info=True)
