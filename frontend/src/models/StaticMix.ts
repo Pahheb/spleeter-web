@@ -1,3 +1,4 @@
+import { RenderJob } from './Render';
 import { DeformerOptions } from './MusicParts';
 import { PartId } from './PartId';
 import { Separator } from './Separator';
@@ -8,6 +9,7 @@ import { TaskStatus } from './TaskStatus';
  */
 export interface StaticMix {
   id: string;
+  render?: RenderJob;
   parts: PartId[];
   source_track: string;
   separator: Separator;

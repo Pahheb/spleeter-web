@@ -4,6 +4,7 @@ import { Alert, Badge, Container, Row, Spinner } from 'react-bootstrap';
 import { RouteComponentProps } from 'react-router';
 import { DynamicMix } from '../../models/DynamicMix';
 import { getMixModelPresentation } from '../../models/Separator';
+import RenderQueue, { RenderControls } from '../RenderQueue';
 import PlainNavBar from '../Nav/PlainNavBar';
 import CancelButton from './CancelButton';
 import CancelTaskModal from './CancelTaskModal';
@@ -31,6 +32,7 @@ interface State {
  */
 class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
   timeout?: number;
+  requestId = 0;
 
   constructor(props: RouteComponentProps<MatchParams>) {
     super(props);
@@ -55,12 +57,17 @@ class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
   };
 
   loadData = (): void => {
+    clearTimeout(this.timeout);
+    const id = ++this.requestId;
     const mixId = this.getMixId();
     axios
       .get<DynamicMix>(`/api/mix/dynamic/${mixId}/`)
       .then(({ data }) => {
+        if (id !== this.requestId) {
+          return;
+        }
         if (data) {
-          this.setState({ isLoaded: true, data: data });
+          this.setState({ isLoaded: true, data: data, errors: [] });
           document.title = `${data.title} - ${data.artist} · Spleeter Web`;
         }
         if (data.error) {
@@ -75,6 +82,9 @@ class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
         }
       })
       .catch(() => {
+        if (id !== this.requestId) {
+          return;
+        }
         this.setState({
           isLoaded: true,
           data: undefined,
@@ -136,6 +146,7 @@ class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
   }
 
   componentWillUnmount(): void {
+    this.requestId++;
     clearInterval(this.timeout);
   }
 
@@ -184,7 +195,7 @@ class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
           ))}
         </Alert>
       );
-    } else if (isQueued) {
+    } else if (isQueued && !data?.render) {
       // Task is queued
       alert = (
         <Alert className="mt-3" variant="secondary">
@@ -194,7 +205,7 @@ class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
           </Row>
         </Alert>
       );
-    } else if (isProcessing) {
+    } else if (isProcessing && !data?.render) {
       // Task is in progress
       alert = (
         <Alert className="mt-3" variant="warning">
@@ -230,7 +241,13 @@ class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
             </div>
           ) : null}
           {alert}
-          {(isQueued || isProcessing) && !(isAborted || isDeleted) && (
+          {data?.render && !isDone && !isAborted && !isDeleted && (
+            <>
+              <RenderQueue refresh={this.loadData} />
+              <RenderControls job={data.render} onCancel={this.onCancelTaskClick} />
+            </>
+          )}
+          {!data?.render && (isQueued || isProcessing) && !(isAborted || isDeleted) && (
             <CancelButton disabled={isDeleting} onClick={this.onCancelTaskClick} />
           )}
           {isDone && !isDeleted && <MixerPlayer data={data} />}

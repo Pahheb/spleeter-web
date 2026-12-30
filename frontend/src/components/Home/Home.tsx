@@ -13,6 +13,7 @@ import DynamicMixModal from '../SongTable/Modal/DynamicMixModal';
 import StaticMixModal from '../SongTable/Modal/StaticMixModal';
 import SongTable from '../SongTable/SongTable';
 import UploadModal from '../Upload/UploadModal';
+import RenderQueue, { changed } from '../RenderQueue';
 import AutoRefreshButton from './AutoRefreshButton';
 import './Home.css';
 import MusicPlayer from './MusicPlayer';
@@ -92,6 +93,7 @@ interface State {
  */
 class Home extends React.Component<RouteComponentProps, State> {
   taskInterval?: number;
+  requestId = 0;
   audioInstance: HTMLMediaElement | null;
 
   constructor(props: RouteComponentProps) {
@@ -186,7 +188,7 @@ class Home extends React.Component<RouteComponentProps, State> {
     // Open Mixer page in new tab
     const win = window.open(`/mixer/${id}`, '_blank');
     win?.focus();
-    this.loadData();
+    window.dispatchEvent(new Event(changed));
   };
 
   onStaticMixSubmit = (srcId: string, id: string, status: string): void => {
@@ -198,7 +200,7 @@ class Home extends React.Component<RouteComponentProps, State> {
       },
       expandedIds: [...this.state.expandedIds, srcId],
     });
-    this.loadData();
+    window.dispatchEvent(new Event(changed));
     // Set task state to null after 5 seconds
     this.taskInterval = setInterval(() => {
       this.setState({
@@ -313,10 +315,11 @@ class Home extends React.Component<RouteComponentProps, State> {
    * Fetch song data from backend
    */
   loadData = async (): Promise<void> => {
+    const id = ++this.requestId;
     return axios
       .get<SongData[]>('/api/source-track/')
       .then(({ data }) => {
-        if (data) {
+        if (data && id === this.requestId) {
           this.setState({ songList: data });
         }
       })
@@ -367,6 +370,7 @@ class Home extends React.Component<RouteComponentProps, State> {
                 of all the parts.
               </p>
             </Alert>
+            <RenderQueue songs={songList} refresh={this.loadData} />
             {task && (
               <Alert variant="success">
                 <span>

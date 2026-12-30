@@ -23,3 +23,7 @@ Implemented FP32 prefix and tail checkpoints. Four CPU tensor tests passed cover
 ## Separation loops
 
 Both inference adapters now restore unnormalized samples and weights with exact original window arithmetic. The CPU audio suite passed 66 checks (two HIP skips). The expanded six-check checkpoint suite passed, including two interruptions per real loop with exact sample equality for a small DeFormer network at 48 kHz and 0.3 overlap, and BS selective mocked forward with overlap factor three and batch two. Preserved precision, compilation, cache and selective decoding paths. Hardware tests pending.
+
+## Interface and preview
+
+Production Webpack passed, UI queue tests passed, changed-file ESLint had zero errors and four existing any warnings in Home. Strict tsc reports TS18046 in react-dropzone-uploader, tsc with --useUnknownInCatchVariables false passes. Private backup, launcher and logs in ../perfdata/render-queue. Offline migration rehearsal verified 1,045 referenced files and all 162 tracks and 164 dynamic mixes. Only spleeter-precision-preview was rebuilt on loopback 18572. Empty boot registered one execution slot. Next test active work, crash/recreation and guarded benchmarks.

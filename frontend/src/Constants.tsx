@@ -38,3 +38,6 @@ export const ALLOWED_EXTENSIONS = [
   '.oga',
   '.mogg',
 ];
+
+export const RENDER_QUEUE = '/api/render-queue/';
+export const RENDER_JOBS = '/api/render-jobs/';

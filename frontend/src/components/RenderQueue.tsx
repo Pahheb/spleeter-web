@@ -1,0 +1,226 @@
+import * as React from 'react';
+import { Alert, Button, Spinner } from 'react-bootstrap';
+import { RENDER_JOBS, RENDER_QUEUE } from '../Constants';
+import { QueueState, RenderAction, RenderJob } from '../models/Render';
+import { SongData } from '../models/SongData';
+
+const reasons: Record<string, string> = {
+  manual: 'by you',
+  interrupted: 'after interruption',
+  queue: 'with queue',
+  legacy: 'before checkpoint support',
+  attention: 'needs attention',
+};
+const labels: Record<RenderAction, string> = {
+  pause: 'Pause',
+  resume: 'Resume',
+  restart: 'Restart from beginning',
+  cancel: 'Cancel',
+};
+export const changed = 'render-queue-changed';
+
+export async function sendAction(path: string, generation?: string): Promise<QueueState> {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ generation }),
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    throw new Error(result.error || 'Unable to update queue.');
+  }
+  window.dispatchEvent(new Event(changed));
+  return result;
+}
+
+export function describe(job: RenderJob): string {
+  const reason = reasons[job.reason];
+  const progress = job.total && job.status !== 'Completed' ? ' · ' + job.progress + '%' : '';
+  return job.status + (reason && job.status === 'Paused' ? ' ' + reason : '') + progress;
+}
+
+interface ControlProps {
+  job: RenderJob;
+  onCancel?: () => void;
+}
+
+export class RenderControls extends React.Component<ControlProps, { busy: boolean; message: string }> {
+  state = { busy: false, message: '' };
+
+  act = async (action: RenderAction): Promise<void> => {
+    const { job, onCancel } = this.props;
+    if (action === 'cancel' && onCancel) {
+      return onCancel();
+    }
+    if (action === 'restart' && !window.confirm('Discard saved progress and start this render from the beginning?')) {
+      return;
+    }
+    if (action === 'cancel' && !window.confirm('Cancel this render and remove its saved progress?')) {
+      return;
+    }
+    this.setState({ busy: true, message: '' });
+    try {
+      const result = await sendAction(RENDER_JOBS + job.id + '/' + action + '/');
+      const waiting = (action === 'resume' || action === 'restart') && result.paused;
+      this.setState({ busy: false, message: waiting ? 'Queued. Waiting for Resume Queue.' : '' });
+    } catch (error) {
+      this.setState({ busy: false, message: String(error) });
+    }
+  };
+
+  render(): JSX.Element {
+    const { job } = this.props;
+    return (
+      <div>
+        <div className="d-flex flex-wrap align-items-center">
+          <small className="mr-2" title={'Queue position ' + job.sequence}>
+            {describe(job)}
+          </small>
+          {(this.state.busy || job.status === 'Pausing') && <Spinner size="sm" animation="border" />}
+          {job.actions.map(action => (
+            <Button
+              key={action}
+              size="sm"
+              className="m-1"
+              variant={action === 'cancel' ? 'outline-danger' : 'outline-primary'}
+              disabled={this.state.busy}
+              title={action === 'pause' && job.resumable ? 'Pause after the current batch' : labels[action]}
+              onClick={() => this.act(action)}>
+              {labels[action]}
+            </Button>
+          ))}
+        </div>
+        {(job.restart_required || (!job.resumable && job.status === 'In Progress')) && (
+          <small className="d-block">Restarts from beginning</small>
+        )}
+        {(this.state.message || job.error) && (
+          <small role="status" className="d-block">
+            {this.state.message || job.error}
+          </small>
+        )}
+      </div>
+    );
+  }
+}
+
+interface Props {
+  songs?: SongData[];
+  refresh: () => void;
+}
+
+interface State {
+  queue?: QueueState;
+  busy: boolean;
+  error: string;
+}
+
+export default class RenderQueue extends React.Component<Props, State> {
+  state: State = { busy: false, error: '' };
+  timer?: number;
+  serial = 0;
+
+  componentDidMount(): void {
+    window.addEventListener(changed, this.reload);
+    this.load();
+  }
+
+  componentWillUnmount(): void {
+    this.serial++;
+    window.clearTimeout(this.timer);
+    window.removeEventListener(changed, this.reload);
+  }
+
+  reload = (): void => {
+    this.props.refresh();
+    this.load();
+  };
+
+  load = async (): Promise<void> => {
+    const serial = ++this.serial;
+    window.clearTimeout(this.timer);
+    try {
+      const response = await fetch(RENDER_QUEUE, { cache: 'no-store' });
+      if (!response.ok) {
+        throw new Error('Queue unavailable');
+      }
+      const queue: QueueState = await response.json();
+      if (serial !== this.serial) {
+        return;
+      }
+      const previous = this.state.queue;
+      if (previous && JSON.stringify(previous.jobs) !== JSON.stringify(queue.jobs)) {
+        this.props.refresh();
+      }
+      this.setState({ queue, error: '' });
+    } catch {
+      if (serial === this.serial) {
+        this.setState({ error: 'Unable to refresh the render queue. Retrying…' });
+      }
+    } finally {
+      if (serial === this.serial) {
+        this.timer = window.setTimeout(this.load, this.state.queue?.jobs.length ? 2000 : 8000);
+      }
+    }
+  };
+
+  toggle = async (queue: QueueState): Promise<void> => {
+    this.setState({ busy: true });
+    try {
+      await sendAction(RENDER_QUEUE + (queue.paused ? 'resume/' : 'pause/'), queue.generation);
+      this.setState({ busy: false });
+    } catch (error) {
+      this.setState({ busy: false, error: String(error) });
+    }
+  };
+
+  row = (job: RenderJob): JSX.Element => {
+    const song = this.props.songs?.find(item => item.id === job.source);
+    return (
+      <div key={job.id} className="border-top py-2 d-flex flex-wrap justify-content-between align-items-center">
+        <span>
+          #{job.sequence} {song?.title}{' '}
+          <small>
+            {job.separator} · {job.kind}
+          </small>
+        </span>
+        <RenderControls job={job} />
+      </div>
+    );
+  };
+
+  render(): JSX.Element | null {
+    const { queue, error, busy } = this.state;
+    if (!queue) {
+      return error ? <Alert variant="warning">{error}</Alert> : null;
+    }
+    const pending = queue.paused && queue.jobs.some(job => job.status === 'Pausing');
+    return (
+      <section className="my-3" aria-label="Render queue">
+        <div className="d-flex align-items-center flex-wrap">
+          <strong className="mr-2">Render queue</strong>
+          <span className="mr-auto">
+            {queue.paused ? 'Paused · ' : ''}
+            {queue.jobs.length} unfinished
+          </span>
+          <Button size="sm" variant="outline-primary" disabled={busy || pending} onClick={() => this.toggle(queue)}>
+            {queue.paused ? 'Resume Queue' : 'Pause Queue'}
+          </Button>
+        </div>
+        {queue.recovered && (
+          <Alert variant="warning" className="mt-2 mb-1">
+            Previous queue recovered. Select Resume Queue to continue. Manually paused renders will stay paused.
+          </Alert>
+        )}
+        {!queue.online && <small className="d-block">Waiting for the render worker.</small>}
+        {error && <small role="alert">{error}</small>}
+        {this.props.songs && (queue.jobs.length > 0 || queue.history.length > 0) && (
+          <details className="mt-1">
+            <summary>Queue and recent renders</summary>
+            {queue.jobs.map(this.row)}
+            {queue.history.map(this.row)}
+          </details>
+        )}
+      </section>
+    );
+  }
+}

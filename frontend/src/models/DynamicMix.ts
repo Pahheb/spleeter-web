@@ -1,3 +1,4 @@
+import { RenderJob } from './Render';
 import { DeformerOptions } from './MusicParts';
 import { PartId } from './PartId';
 import { Separator } from './Separator';
@@ -8,6 +9,7 @@ import { TaskStatus } from './TaskStatus';
  */
 export interface DynamicMix {
   id: string;
+  render?: RenderJob;
   parts: PartId[];
   stem_urls: Partial<Record<PartId, string>>;
   source_track: string;

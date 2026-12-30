@@ -13,6 +13,7 @@ import DeleteDynamicMixButton from './Button/DeleteDynamicMixButton';
 import DeleteStaticMixButton from './Button/DeleteStaticMixButton';
 import PausePlayButton from './Button/PausePlayButton';
 import PlayMixButton from './Button/PlayMixButton';
+import { RenderControls } from '../RenderQueue';
 import StatusIcon from './StatusIcon';
 import './MixTable.css';
 
@@ -42,7 +43,11 @@ const statusColFormatter: ColumnFormatter<MixItem> = (cell, row) => {
 
   return (
     <div className="d-flex align-items-center justify-content-start">
-      <StatusIcon status={row.mix.status} overlayText={finishedDateTimeText} />
+      {row.mix.render?.status === 'Paused' || row.mix.render?.status === 'Pausing' ? (
+        <span title="Render paused">Ⅱ</span>
+      ) : (
+        <StatusIcon status={row.mix.status} overlayText={finishedDateTimeText} />
+      )}
     </div>
   );
 };
@@ -158,6 +163,11 @@ const partsFormatter: ColumnFormatter<MixItem> = (cellContent, row) => {
  */
 const actionFormatter: ColumnFormatter<MixItem> = (cell, row, rowIndex, formatExtraData) => {
   const { onDeleteDynamicMixClick, onDeleteStaticMixClick } = formatExtraData;
+
+  const job = row.mix.render;
+  if (job && job.status !== 'Completed' && job.status !== 'Failed') {
+    return <RenderControls job={job} />;
+  }
 
   if (row.static) {
     const mix = row.mix as StaticMix;
