@@ -82,16 +82,7 @@ Play a saved result and then create a short six-stem separation. Select Referenc
 
 The `integration-before-performance` tag identifies the source baseline. Use the retained original project for operational rollback. It has its own database at the old schema version.
 
-After an abrupt shutdown, interrupted separations can remain marked In Progress. Drain and stop **all** separation workers connected to this database before updating their status. Run with only the command name first to see the count. The update preserves files, source tracks, completed mixes and queued jobs. Delete only the failed separation record in the UI when you are ready to submit it again.
-
-```bash
-scripts/local-compose rocm stop --timeout 60 celery-slow
-scripts/local-compose rocm run --rm --no-deps --entrypoint python3.11 api manage.py recover_interrupted_mixes
-scripts/local-compose rocm run --rm --no-deps --entrypoint python3.11 api manage.py recover_interrupted_mixes --workers-stopped
-scripts/local-compose rocm up -d --no-build --pull never celery-slow
-```
-
-Separation restarts from the beginning on resubmission. A cached native result can be reused when eligible. A crash partway through publication may leave files that you can inspect through media recovery.
+On the queue branch, [recover the render queue](render-queue.md) and choose **Resume Queue** after checking the interrupted and queued jobs. Individual pauses stay paused. DeFormer and BS-RoFormer can continue from their latest verified checkpoint. Legacy interrupted work and stopped whole-render backends require **Restart from beginning**. The older `recover_interrupted_mixes` command skips queue-managed records.
 
 To return to the original project, retain the optimized project and its data for later use. Run with the same exports.
 
