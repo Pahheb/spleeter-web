@@ -9,3 +9,7 @@ Meta source 68b464ecb92f6d6b60747e52a46279b77e401db5, weights 42d524af9997186360
 ## Provisioning
 
 The pinned optional ROCm package imported with the original AMD wheels. Both Small weights passed size and full SHA-256 verification. The first unpaced four-second BF16 trial loaded in 0.835 s and stopped at 88°C GPU before completion. Use benchmark-only pacing for an isolated reference. Never infer speed or quality from an aborted run.
+
+## Small and reference schedule
+
+The official Python runtime passed four tests including all six distinct variant/preset pairs, mono lengths 1, 88201 at 48 kHz, 352800 and 530003 samples using cheap deterministic substitute forwards. Exact FP32 equality against upstream overlap-add. A layer-paced GPU trial and a bounded SDPA trial reached the existing thermal cutoff. Investigate smaller independent frame groups and obtain an official CPU reference before any further GPU testing.

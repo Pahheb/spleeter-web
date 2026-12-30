@@ -15,6 +15,7 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--precision', choices=['bf16', 'fp16', 'fp32'], default='bf16')
     parser.add_argument('--quality')
+    parser.add_argument('--bounded', action='store_true')
     parser.add_argument('--cool', action='store_true')
     parser.add_argument('--stems', nargs='+')
     parser.add_argument('--seconds', type=float)
@@ -58,9 +59,22 @@ def main():
             for layer in network.modules():
                 if type(layer).__name__ in ('EncoderBlock', 'TransformerBlock', 'SpectralAttention', 'Adapter'):
                     layer.register_forward_hook(pace)
+    from contextlib import nullcontext
+    from api.separators.stem_fission_separator import bounded_attention
+    if args.cool and device == 'cuda':
+        class Pace(torch.overrides.TorchFunctionMode):
+            def __torch_function__(self, func, types, args=(), kwargs=None):
+                start = stamp()
+                out = func(*args, **(kwargs or {}))
+                elapsed = stamp() - start
+                if elapsed > .005:
+                    time.sleep(min(.45, elapsed * 1.5))
+                return out
     for run in range(args.runs):
         start = stamp()
-        result = model.separate(wave, rate)
+        with Pace() if args.cool and device == 'cuda' else nullcontext():
+            with bounded_attention(2**24) if args.bounded else nullcontext():
+                result = model.separate(wave, rate)
         seconds = stamp() - start
         arrays = {key: value.numpy() for key, value in result.items()}
         assert all(v.shape == (2, wave.size(-1)) and np.isfinite(v).all() for v in arrays.values())
