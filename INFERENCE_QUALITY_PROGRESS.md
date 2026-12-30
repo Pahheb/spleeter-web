@@ -11,3 +11,7 @@ Next implement versioned requests, schedules, continuation, UI and guarded compa
 ## Frozen requests and public API
 
 Added per-checkpoint capability lists, normalized preset aliases, public validation, a version 2 numeric plan and worker precision snapshot. Retained version 1 dispatch and existing serialized mix identities. Forty targeted tests passed in the offline worker. No schema change.
+
+## Overlap schedules
+
+All eight fractional candidates passed mocked DeFormer upstream parity and BS identity checks across partial, short and exact boundaries. BS uses a separate stride for numeric requests, disabling the fade for zero overlap. Legacy divisor scheduling remains available. Exact default adapter digest bridge only. Additional interruption cycles initially exposed a stale test attempt UUID, corrected by reloading the claim. All 39 targeted tests passed.

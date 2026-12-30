@@ -197,6 +197,19 @@ class BSRoformerSeparator:
         
         return model
     
+    # None preserves historical YAML divisor semantics, including nonstandard configs.
+    overlap_fraction = None
+
+    def geometry(self):
+        length = self.config.model.stft_hop_length * (self.config.inference.dim_t - 1)
+        divisor = self.config.inference.num_overlap
+        fraction = self.overlap_fraction
+        stride = length // divisor if fraction is None else round(length * (1 - fraction))
+        if not 0 < stride <= length:
+            raise ValueError('Invalid BS-RoFormer stride')
+        fade = 0 if stride == length else min(length // 10, length - stride)
+        return length, stride, fade
+
     def demix(self, mix: np.ndarray, model, names=None) -> Dict[str, np.ndarray]:
         """
         Separate audio mixture into stems using BS-RoFormer.
@@ -208,13 +221,8 @@ class BSRoformerSeparator:
         device = self.device
         
         # Get inference parameters from config
-        segment_size = self.config.inference.dim_t
-        # Use model's stft_hop_length for segment calculation (not audio.hop_length)
-        hop_length = self.config.model.stft_hop_length
-        C = hop_length * (segment_size - 1)
+        C, step, fade_size = self.geometry()
         N = self.config.inference.num_overlap
-        step = int(C // N)
-        fade_size = C // 10
         batch_size = self.config.inference.batch_size
         
         # FFmpeg preserves mono on file input. The released checkpoint expects
@@ -245,11 +253,12 @@ class BSRoformerSeparator:
         window_start = torch.ones(C).to(accumulator)
         window_middle = torch.ones(C).to(accumulator)
         window_finish = torch.ones(C).to(accumulator)
-        window_start[-fade_size:] *= fadeout
-        window_finish[:fade_size] *= fadein
-        window_middle[:fade_size] *= fadein
-        window_middle[-fade_size:] *= fadeout
-        
+        if fade_size:
+            window_start[-fade_size:] *= fadeout
+            window_finish[:fade_size] *= fadein
+            window_middle[:fade_size] *= fadein
+            window_middle[-fade_size:] *= fadeout
+
         # Number of stems
         native = list(self.config.training.instruments)
         instruments = native if names is None else list(names)
@@ -270,10 +279,12 @@ class BSRoformerSeparator:
             
             done = 0
             if self.session:
+                schedule = {} if self.overlap_fraction is None else dict(
+                    stride=step, padding=(mix_tensor.shape[1] - length_init) // 2, algorithm=2)
                 done = self.session.begin(result, counter, names=instruments, starts=starts,
                                           batch=batch_size, length=C, input_frames=length_init,
-                                          rate=self.sample_rate, overlap=N, fade=fade_size,
-                                          blend='linear', accumulator=accumulator)
+                                          rate=self.sample_rate, overlap=N if not schedule else self.overlap_fraction, fade=fade_size,
+                                          blend='linear', accumulator=accumulator, **schedule)
             i = starts[done] if done < total_segments else mix_tensor.shape[1]
             with tqdm(total=total_segments, initial=done, desc='Separating', unit='segment', ncols=120) as pbar:
                 while i < mix_tensor.shape[1]:
@@ -319,6 +330,8 @@ class BSRoformerSeparator:
                         batch_locations = []
             
             # Normalize by overlap counter
+            if not (counter > 0).all():
+                raise RuntimeError('Uncovered BS-RoFormer samples')
             estimated_sources = result.div_(counter.clamp_min_(1e-10))
             
             if not torch.isfinite(estimated_sources).all():
@@ -380,6 +393,15 @@ class BSRoformerSeparator:
         length = self.config.model.stft_hop_length * (self.config.inference.dim_t - 1)
         geometry = dict(algorithm=1, length=length, overlap=self.config.inference.num_overlap,
                         fade=length // 10, blend='linear', native=list(self.config.training.instruments))
+        if self.overlap_fraction is not None:
+            length, stride, fade = self.geometry()
+            if self.session:
+                from api.render_queue import Incompatible
+                saved = self.session.job.specification['quality']
+                if (length, stride, fade) != (saved['length'], saved['stride'], saved['fade']):
+                    raise Incompatible('BS-RoFormer checkpoint geometry changed.')
+            if stride != length // self.config.inference.num_overlap:
+                geometry.update(algorithm=2, overlap=self.overlap_fraction, stride=stride, fade=fade)
         key = native_cache.identity(input_path, mix, self.device, 'bs_roformer', config, files,
                                     geometry=geometry, evidence=self.session.identity if self.session else None)
         if self.session:

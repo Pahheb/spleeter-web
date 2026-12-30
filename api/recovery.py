@@ -155,6 +155,17 @@ def parse_mix_suffix(suffix):
             separator_args = {}
             normalized = True
 
+    from .models import BS_ROFORMER_FAMILY, DEMUCS4_HT, DEMUCS4_HT_FT
+    if separator in (*BS_ROFORMER_FAMILY, DEMUCS4_HT, DEMUCS4_HT_FT):
+        for token in tokens[2:]:
+            if token.startswith('overlap '):
+                try:
+                    value = float(token.split()[1])
+                except (IndexError, ValueError):
+                    return None
+                if not 0 <= value < 1:
+                    return None
+                separator_args['overlap'] = value
     return {
         'separator': separator,
         'separator_args': separator_args,

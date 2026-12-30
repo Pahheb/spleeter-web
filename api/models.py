@@ -356,7 +356,7 @@ class StaticMix(models.Model):
         label = stems.suffix(self.separator_args) if self.separator == stems.DEFORMER else self.separator
         if self.separator in sf.MODELS:
             label = sf.suffix(self)
-        suffix = f'{self.get_bitrate_display()},{label}'
+        suffix = f'{self.get_bitrate_display()},{label}' + self.overlap_suffix()
         if self.separator in DEMUCS_FAMILY:
             random_shifts = self.separator_args['random_shifts']
             suffix += f',{random_shifts} shifts'
@@ -379,6 +379,11 @@ class StaticMix(models.Model):
         """Get the URL of the source file."""
         return self.source_track.source_file.file.url
 
+    def overlap_suffix(self):
+        if self.separator in (*BS_ROFORMER_FAMILY, DEMUCS4_HT, DEMUCS4_HT_FT) and 'overlap' in self.separator_args:
+            return f",overlap {self.separator_args['overlap']}"
+        return ''
+
     def get_extra_info(self):
         """Get extra information about the mix"""
         if self.separator in sf.MODELS:
@@ -390,6 +395,8 @@ class StaticMix(models.Model):
         elif self.separator == SPLEETER_PIANO:
             return [f'{self.get_bitrate_display()}', '5 stems (16 kHz)']
         elif self.separator in BS_ROFORMER_FAMILY:
+            if self.overlap_suffix():
+                return [self.get_bitrate_display(), f"Overlap {self.separator_args['overlap'] * 100:g}%"]
             # stem_info = {
             #     BS_ROFORMER: '4 stems',
             #     BS_ROFORMER_5S_GUITAR: '5 stems (Guitar)',
@@ -402,6 +409,7 @@ class StaticMix(models.Model):
         elif self.separator in DEMUCS_FAMILY:
             return [
                 f'{self.get_bitrate_display()}',
+                *([f"Overlap {self.separator_args['overlap'] * 100:g}%"] if self.overlap_suffix() else []),
                 f'Random shifts: {self.separator_args["random_shifts"]}'
             ]
         else:
@@ -527,12 +535,12 @@ class DynamicMix(models.Model):
         if self.separator == SPLEETER or self.separator == SPLEETER_PIANO:
             return f'[{self.get_bitrate_display()},{self.separator}]'
         elif self.separator in BS_ROFORMER_FAMILY:
-            return f'[{self.get_bitrate_display()},{self.separator}]'
+            return f'[{self.get_bitrate_display()},{self.separator}{self.overlap_suffix()}]'
         elif self.separator == D3NET:
             return f'[{self.get_bitrate_display()}]'
         elif self.separator in DEMUCS_FAMILY:
             random_shifts = self.separator_args['random_shifts']
-            return f'[{self.get_bitrate_display()},{self.separator},{random_shifts} shifts]'
+            return f'[{self.get_bitrate_display()},{self.separator}{self.overlap_suffix()},{random_shifts} shifts]'
         else:
             iterations = self.separator_args['iterations']
             softmask = self.separator_args['softmask']
@@ -589,6 +597,11 @@ class DynamicMix(models.Model):
         """Get the URL of the source file."""
         return self.source_track.source_file.file.url
 
+    def overlap_suffix(self):
+        if self.separator in (*BS_ROFORMER_FAMILY, DEMUCS4_HT, DEMUCS4_HT_FT) and 'overlap' in self.separator_args:
+            return f",overlap {self.separator_args['overlap']}"
+        return ''
+
     def get_extra_info(self):
         """Get extra information about the mix"""
         if self.separator in sf.MODELS:
@@ -600,6 +613,8 @@ class DynamicMix(models.Model):
         elif self.separator == SPLEETER_PIANO:
             return [f'{self.get_bitrate_display()}', '5 stems (16 kHz)']
         elif self.separator in BS_ROFORMER_FAMILY:
+            if self.overlap_suffix():
+                return [self.get_bitrate_display(), f"Overlap {self.separator_args['overlap'] * 100:g}%"]
             # stem_info = {
             #     BS_ROFORMER: '4 stems',
             #     BS_ROFORMER_5S_GUITAR: '5 stems (Guitar)',

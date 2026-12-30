@@ -125,6 +125,7 @@ class CheckpointTests(TransactionTestCase):
 
     def exercise(self, render, reference):
         job = self.job
+        job.refresh_from_db()
         job.batches.all().delete()
         type(job).objects.filter(pk=job.pk).update(execution={}, committed=0, total=0)
         commits = []
@@ -166,6 +167,9 @@ class CheckpointTests(TransactionTestCase):
             return adapter.demix(wave, lambda x, stem_indices: x[:, None] ** 2, ['other'])
 
         self.exercise(render, render(None))
+        for fraction in (0., .125, .375, .5, .875):
+            adapter.overlap_fraction = fraction
+            self.exercise(render, render(None))
 
     @skipUnless(os.getenv('DEFORMER_AUDIO_TESTS') == '1', 'requires DeFormer')
     def test_deformer_real_loop(self):

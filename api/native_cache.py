@@ -68,6 +68,11 @@ def identity(source, wave, device, model, options, files, *, geometry=None, evid
         'bs_roformer': dict(algorithm=1, length=563200, overlap=2, fade=56320, blend='linear',
                             native=['bass', 'drums', 'other', 'vocals', 'guitar', 'piano']),
     }
+    # Exact adapter revisions verified against the 92a7692 default execution path.
+    # No alias for other files, algorithm versions or custom geometry.
+    if (model == 'bs_roformer' and geometry == original[model] and
+            data['files'][0] == '8955ff96c58b22b4b69c92aad07f27a2c2e0bb261ff972b44381b51439d6aec4'):
+        data['files'][0] = '4ae1d8aa4064c5103ec893052c657b13f7b44bcc7fd28296bfa10ddb359a6c8d'
     legacy = None
     if geometry == original.get(model):
         legacy = key(dict(data, files=[old[model], *data['files'][1:]]))

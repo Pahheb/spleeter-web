@@ -130,6 +130,8 @@ def separate(job, precision_report=None):
     model = get_separator(job['separator'], job['args'], job['bitrate'], device == 'cpu', **kwargs)
     policy = getattr(model, 'performance', None)
     quality = job.get('quality')
+    if quality and job['separator'].startswith('bs_roformer'):
+        model.overlap_fraction = quality['overlap']
     if quality and policy and selection in ('fp16', 'bf16', 'fp32') and policy.precision != selection:
         from .render_queue import Incompatible
         raise Incompatible('Saved precision is unavailable on this worker.')
