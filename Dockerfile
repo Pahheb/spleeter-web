@@ -32,6 +32,10 @@ ARG INSTALL_DEFORMER_LOWMEM=0
 COPY scripts/install_deformer_lowmem.py scripts/
 RUN if [ "$INSTALL_DEFORMER_LOWMEM" = 1 ]; then test "$INSTALL_DEFORMER" = 1 && python3.11 scripts/install_deformer_lowmem.py; fi
 
+ARG INSTALL_STEM_FISSION=0
+COPY requirements-stem-fission.txt scripts/install_stem_fission.sh ./
+RUN if [ "$INSTALL_STEM_FISSION" = 1 ]; then sh install_stem_fission.sh cpu; fi
+
 COPY . .
 
 # Copy over entrypoint script

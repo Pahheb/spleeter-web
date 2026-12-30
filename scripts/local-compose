@@ -41,6 +41,7 @@ files+=(docker-compose.prod.yml docker-compose.prod.selfhost.yml docker-compose.
 if [[ ${SPL_PERFORMANCE:-0} == 1 ]]; then
     files+=(docker-compose.performance.yml)
 fi
+if [[ ${SPL_STEM_FISSION:-0} == 1 ]]; then files+=(docker-compose.stem-fission.yml); fi
 args=(-p "$project")
 for file in "${files[@]}"; do args+=(-f "$file"); done
 exec docker compose "${args[@]}" "$@"

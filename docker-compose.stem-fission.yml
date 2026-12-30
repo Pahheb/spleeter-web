@@ -1,0 +1,18 @@
+# Optional layer. No additional consumer or GPU slot.
+services:
+  api:
+    environment: &fission
+      STEM_FISSION_ENABLED: "1"
+      STEM_FISSION_DEVICE: ${STEM_FISSION_DEVICE:-}
+  celery-slow:
+    image: spleeter-local/fission:${LOCAL_TAG:-local}
+    build:
+      args:
+        INSTALL_STEM_FISSION: "1"
+    environment:
+      <<: *fission
+      STEM_FISSION_OFFLINE: ${STEM_FISSION_OFFLINE:-0}
+    volumes:
+      - fission-weights:/var/lib/spleeter/stem-fission
+volumes:
+  fission-weights: {}

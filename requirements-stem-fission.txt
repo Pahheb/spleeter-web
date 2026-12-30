@@ -1,0 +1,3 @@
+# Install only with --no-deps, after selecting device-specific Torch wheels.
+stem-fission @ git+https://github.com/facebookresearch/stem-fission.git@68b464ecb92f6d6b60747e52a46279b77e401db5
+filelock>=3.20
