@@ -83,6 +83,18 @@ class MixTests(TestCase):
             self.assertEqual(enqueue.call_count, int(expected == 201))
             return response.json()
 
+    def test_precision_is_part_of_mix_identity(self):
+        for kind in ('static', 'dynamic'):
+            options = {'parts': ['vocals']} if kind == 'static' else {}
+            default = self.submit(kind, **options)
+            self.assertEqual(default['inference_precision'], 'auto')
+            self.assertEqual(default['effective_precision'], '')
+            for precision in ('fp16', 'fp32'):
+                result = self.submit(kind, inference_precision=precision, **options)
+                self.assertEqual(result['inference_precision'], precision)
+                self.submit(kind, 400, inference_precision=precision, **options)
+            self.submit(kind, 400, inference_precision='bf16', **options)
+
     def test_invalid(self):
         for selected in ([], ['other'], ['keys', 'keys'], list(stems.NATIVE)):
             self.submit('static', 400, parts=selected)

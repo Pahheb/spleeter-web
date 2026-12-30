@@ -29,7 +29,8 @@ def stop_process(process):
 
 def run_separation(mix, source, destination, parts=None):
     job = dict(separator=mix.separator, args=mix.separator_args, bitrate=mix.bitrate,
-               source=str(source), destination=str(destination), parts=parts)
+               source=str(source), destination=str(destination), parts=parts,
+               precision=getattr(mix, 'inference_precision', ''))
     with tempfile.TemporaryDirectory() as tmp:
         # Wrappers which use pathlib cannot consume signed storage URLs.
         # Stage a private local input without sending credentials to the child.
@@ -41,6 +42,21 @@ def run_separation(mix, source, destination, parts=None):
             job['source'] = str(path)
         request = Path(tmp, 'request.json')
         request.write_text(json.dumps(job))
+        result = request.with_suffix('.precision')
+        precision_recorded = False
+
+        def record_precision():
+            nonlocal precision_recorded
+            if precision_recorded or not result.exists():
+                return
+            from .job_precision import EFFECTIVE
+            from .models import TaskStatus
+            effective = result.read_text()
+            if effective in dict(EFFECTIVE):
+                type(mix).objects.filter(pk=mix.pk, status=TaskStatus.IN_PROGRESS).update(
+                    effective_precision=effective)
+                precision_recorded = True
+
         process = subprocess.Popen([sys.executable, '-m', 'api.inference', str(request)],
                                    start_new_session=True)
         try:
@@ -53,9 +69,11 @@ def run_separation(mix, source, destination, parts=None):
                     # not leave a deleted job occupying the accelerator.
                     if not type(mix).objects.filter(pk=mix.pk).exists():
                         raise mix.DoesNotExist('Mix cancelled') from None
+                    record_precision()
         except BaseException:
             stop_process(process)
             raise
+        record_precision()
         if code:
             error = request.with_suffix('.error')
             if error.exists():
@@ -64,7 +82,7 @@ def run_separation(mix, source, destination, parts=None):
                                'Check worker logs and available memory.')
 
 
-def separate(job):
+def separate(job, precision_report=None):
     from django.conf import settings
     from .tasks import get_separator
     from .devices import requested, resolve
@@ -73,8 +91,14 @@ def separate(job):
     if device == 'cpu':
         os.environ['CUDA_VISIBLE_DEVICES'] = '-1'
         os.environ['HIP_VISIBLE_DEVICES'] = '-1'
-    model = get_separator(job['separator'], job['args'], job['bitrate'], device == 'cpu')
+    from .job_precision import job_policy
+    selection = job.get('precision')
+    policy = job_policy(job['separator'], job['args'], selection, device) if selection else None
+    kwargs = {'performance': policy} if policy else {}
+    model = get_separator(job['separator'], job['args'], job['bitrate'], device == 'cpu', **kwargs)
     policy = getattr(model, 'performance', None)
+    if precision_report is not None:
+        precision_report.write_text(policy.precision if policy else 'fp32')
     tuning = os.getenv('ROCM_TUNING_FILE')
     if device == 'rocm' and tuning and policy and policy.precision == 'fp32':
         from .tuning import replay_tuning
@@ -104,7 +128,7 @@ if __name__ == '__main__':
     request = Path(sys.argv[1])
     try:
         django.setup()
-        separate(json.loads(request.read_text()))
+        separate(json.loads(request.read_text()), request.with_suffix('.precision'))
     except Exception as exc:
         request.with_suffix('.error').write_text(f'{type(exc).__name__}: {str(exc)[:500]}')
         raise

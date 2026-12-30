@@ -203,11 +203,11 @@ def chunk_bottleneck(net, rows, mlp_tokens, zfturbo):
 
 
 class DeformerSeparator:
-    def __init__(self, args, device, bitrate):
+    def __init__(self, args, device, bitrate, performance=None):
         self.args = args
         self.device = device
         self.bitrate = bitrate
-        self.performance = Inference.read('DEFORMER')
+        self.performance = performance or Inference.read('DEFORMER')
         self.batch = positive('DEFORMER_BATCH_SIZE', 1)
         self.zfturbo = args.get('lowmem', False)
         if self.zfturbo:

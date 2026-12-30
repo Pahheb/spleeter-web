@@ -35,6 +35,30 @@ class RunnerTests(TestCase):
         replay.assert_not_called()
 
     @patch('api.inference.subprocess.Popen')
+    def test_report_precision_before_inference_finishes(self, spawn):
+        from pathlib import Path
+        from .models import TaskStatus
+
+        class Mix(SimpleNamespace):
+            objects = Mock()
+
+        mix = Mix(**vars(self.mix), pk='job', inference_precision='fp32')
+        rows = Mix.objects.filter.return_value
+
+        def wait(timeout):
+            result = Path(spawn.call_args.args[0][-1]).with_suffix('.precision')
+            if not result.exists():
+                result.write_text('fp32')
+                raise subprocess.TimeoutExpired('inference', timeout)
+            rows.update.assert_called_once_with(effective_precision='fp32')
+            return 0
+
+        spawn.return_value.wait.side_effect = wait
+        run_separation(mix, 'in', 'out')
+        Mix.objects.filter.assert_called_with(pk='job', status=TaskStatus.IN_PROGRESS)
+        rows.update.assert_called_once_with(effective_precision='fp32')
+
+    @patch('api.inference.subprocess.Popen')
     def test_child_failure(self, spawn):
         spawn.return_value.wait.return_value = -9
         with self.assertRaisesRegex(RuntimeError, 'status -9'):

@@ -303,6 +303,9 @@ class StaticMix(models.Model):
     piano = models.BooleanField(null=True, default=None)
     # Whether track contains guitar
     guitar = models.BooleanField(null=True, default=None)
+    # Empty strings identify records created before per-job precision.
+    inference_precision = models.CharField(max_length=4, blank=True, default='')
+    effective_precision = models.CharField(max_length=4, blank=True, default='')
     # Status of source separation task
     status = models.IntegerField(choices=TaskStatus.choices,
                                  default=TaskStatus.QUEUED)
@@ -410,11 +413,11 @@ class StaticMix(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=('source_track', 'separator', 'separator_args', 'bitrate',
+                fields=('source_track', 'separator', 'separator_args', 'bitrate', 'inference_precision',
                         'vocals', 'drums', 'bass', 'other', 'guitar', 'piano'),
                 condition=models.Q(selected_parts__isnull=True), name='unique_legacy_mix'),
             models.UniqueConstraint(
-                fields=('source_track', 'separator', 'separator_args', 'bitrate', 'selected_parts'),
+                fields=('source_track', 'separator', 'separator_args', 'bitrate', 'inference_precision', 'selected_parts'),
                 condition=models.Q(selected_parts__isnull=False), name='unique_selected_mix'),
         ]
 
@@ -467,6 +470,9 @@ class DynamicMix(models.Model):
                                    blank=True,
                                    null=True,
                                    default=None)
+    # Empty strings identify records created before per-job precision.
+    inference_precision = models.CharField(max_length=4, blank=True, default='')
+    effective_precision = models.CharField(max_length=4, blank=True, default='')
     # Status of source separation task
     status = models.IntegerField(choices=TaskStatus.choices,
                                  default=TaskStatus.QUEUED)
@@ -612,7 +618,7 @@ class DynamicMix(models.Model):
 
     class Meta:
         unique_together = [[
-            'source_track', 'separator', 'separator_args', 'bitrate'
+            'source_track', 'separator', 'separator_args', 'bitrate', 'inference_precision'
         ]]
 
 

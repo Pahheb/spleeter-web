@@ -23,10 +23,11 @@ class Inference:
     rotary: str = 'reference'
 
     @classmethod
-    def read(cls, family):
-        mode = cls(os.getenv(family + '_PRECISION') or 'fp32',
-                   os.getenv(family + '_ATTENTION') or 'reference',
-                   os.getenv(family + '_ROTARY') or 'reference')
+    def read(cls, family, precision=None, attention_default='reference', rotary_default='reference'):
+        configured = os.getenv(family + '_PRECISION')
+        mode = cls(precision or (configured if configured not in (None, '', 'auto') else 'fp32'),
+                   os.getenv(family + '_ATTENTION') or attention_default,
+                   os.getenv(family + '_ROTARY') or rotary_default)
         if mode.rotary not in ('reference', 'complex'):
             raise ValueError(f'Invalid {family} rotary implementation')
         if mode.precision not in PRECISIONS or mode.attention not in ATTENTION:

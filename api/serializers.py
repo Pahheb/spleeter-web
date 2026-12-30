@@ -2,6 +2,7 @@ from django.conf import settings
 from django.db.models import Q
 from rest_framework import serializers
 from .models import *
+from .job_precision import AUTO, SELECTABLE, family_for
 from . import stems
 from .validators import is_valid_youtube
 """
@@ -54,26 +55,30 @@ class SourceFileSerializer(serializers.ModelSerializer):
                   'youtube_fetch_task')
 
 class LiteDynamicMixSerializer(serializers.ModelSerializer):
+    inference_precision = serializers.ChoiceField(choices=SELECTABLE, required=False)
+    effective_precision = serializers.CharField(read_only=True)
     status = ChoicesSerializerField()
     separator_args = PickledObjectSerializerField(read_only=True)
     extra_info = serializers.ListField(source='get_extra_info', read_only=True)
 
     class Meta:
         model = DynamicMix
-        fields = ('id', 'source_track', 'separator', 'separator_args', 'bitrate', 'extra_info',
+        fields = ('id', 'source_track', 'separator', 'separator_args', 'bitrate', 'inference_precision', 'effective_precision', 'extra_info',
                   'artist', 'title', 'vocals_url', 'other_url', 'piano_url', 'bass_url',
                   'drums_url', 'guitar_url', 'parts', 'stem_urls', 'status', 'error',
                   'date_created', 'date_finished')
 
 
 class LiteStaticMixSerializer(serializers.ModelSerializer):
+    inference_precision = serializers.ChoiceField(choices=SELECTABLE, required=False)
+    effective_precision = serializers.CharField(read_only=True)
     status = ChoicesSerializerField()
     separator_args = PickledObjectSerializerField(read_only=True)
     extra_info = serializers.ListField(source='get_extra_info', read_only=True)
 
     class Meta:
         model = StaticMix
-        fields = ('id', 'source_track', 'separator', 'separator_args', 'bitrate', 'extra_info',
+        fields = ('id', 'source_track', 'separator', 'separator_args', 'bitrate', 'inference_precision', 'effective_precision', 'extra_info',
                   'artist', 'title', 'vocals', 'drums', 'bass', 'other', 'piano', 'guitar',
                   'parts', 'status', 'url', 'error', 'date_created', 'date_finished')
 
@@ -82,6 +87,12 @@ def validate_args(data):
     separator = data.setdefault('separator', SPLEETER)
     args = data['separator_args']
     data.setdefault('bitrate', OutputFormat.MP3_256.value)
+    if family_for(separator):
+        data.setdefault('inference_precision', AUTO)
+    elif data.get('inference_precision', AUTO) != AUTO:
+        raise serializers.ValidationError({'inference_precision': 'This model uses FP32.'})
+    else:
+        data['inference_precision'] = ''
     if separator in LEGACY_SEPARATORS:
         raise serializers.ValidationError({'separator': 'This separator is no longer available.'})
     if not isinstance(args, dict):
@@ -105,6 +116,11 @@ def check_duplicate(model, data, fields):
     filters = {key: data.get(key) for key in fields}
     # Older clients omitted optional parts. NULL and false both mean unselected.
     query = model.objects.all()
+    if filters.get('inference_precision') == AUTO:
+        # Keep legacy and recovered mixes discoverable as duplicates of an
+        # implicit request. An explicit precision can create a new rendition.
+        filters.pop('inference_precision')
+        query = query.filter(inference_precision__in=('', AUTO))
     if model == StaticMix and 'selected_parts' not in fields:
         for part in ('guitar', 'piano'):
             if not filters[part]:
@@ -115,7 +131,7 @@ def check_duplicate(model, data, fields):
     return data
 
 
-MIX_FIELDS = ('source_track', 'separator', 'separator_args', 'bitrate')
+MIX_FIELDS = ('source_track', 'separator', 'separator_args', 'bitrate', 'inference_precision')
 
 
 class FullDynamicMixSerializer(LiteDynamicMixSerializer):

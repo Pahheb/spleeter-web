@@ -34,7 +34,7 @@ LEGACY_SEPARATORS = {D3NET, XUMX}
 
 
 def get_separator(separator: str, separator_args: Dict, bitrate: int,
-                  cpu_separation: bool):
+                  cpu_separation: bool, performance=None):
     """Returns separator object for corresponding source separation model."""
     if separator == stems.DEFORMER:
         from .separators.deformer_separator import DeformerSeparator
@@ -43,7 +43,7 @@ def get_separator(separator: str, separator_args: Dict, bitrate: int,
         if separator_args.get('lowmem') and not settings.DEFORMER_ZFTURBO:
             raise ValueError('ZFTurbo DeFormerLowMem is disabled on this worker')
         return DeformerSeparator(stems.deformer_args(separator_args),
-                                 'cpu' if cpu_separation else 'cuda', bitrate)
+                                 'cpu' if cpu_separation else 'cuda', bitrate, performance=performance)
     if separator in LEGACY_SEPARATORS:
         raise ValueError(
             f'{separator} is no longer supported for new separations.')
@@ -60,7 +60,8 @@ def get_separator(separator: str, separator_args: Dict, bitrate: int,
             BS_ROFORMER_6S: '6stem',
         }
         stem_mode = stem_mode_map.get(separator, '4stem')
-        return BSRoformerSeparator(cpu_separation=cpu_separation, output_format=bitrate, stem_mode=stem_mode)
+        return BSRoformerSeparator(cpu_separation=cpu_separation, output_format=bitrate, stem_mode=stem_mode,
+                                   performance=performance)
     if separator in DEMUCS_FAMILY:
         from .separators.demucs_separator import DemucsSeparator
         random_shifts = separator_args.get('random_shifts', 0)

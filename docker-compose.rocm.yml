@@ -1,5 +1,13 @@
 # Overlay the CPU stack. Only the separation worker can see the GPU.
 services:
+  api:
+    environment:
+      ROCM_ARCH: ${ROCM_ARCH:-}
+      SEPARATION_DEVICE: ${SEPARATION_DEVICE:-auto}
+      DEFORMER_DEVICE: ${DEFORMER_DEVICE:-}
+      BS_ROFORMER_DEVICE: ${BS_ROFORMER_DEVICE:-}
+      DEFORMER_PRECISION: ${DEFORMER_PRECISION:-auto}
+      BS_ROFORMER_PRECISION: ${BS_ROFORMER_PRECISION:-auto}
   celery-slow:
     image: spleeter-local/rocm:${LOCAL_TAG:-rocm}
     volumes:
@@ -13,6 +21,9 @@ services:
       - "${VIDEO_GID:?Set VIDEO_GID}"
     environment:
       SEPARATION_DEVICE: ${SEPARATION_DEVICE:-auto}
+      DEFORMER_PRECISION: ${DEFORMER_PRECISION:-auto}
+      BS_ROFORMER_PRECISION: ${BS_ROFORMER_PRECISION:-auto}
+      BS_ROFORMER_BATCH_SIZE: ${BS_ROFORMER_BATCH_SIZE:-1}
       SPLEETER_DEVICE: ${SPLEETER_DEVICE:-cpu}
       CELERY_SLOW_QUEUE_CONCURRENCY: ${CELERY_SLOW_QUEUE_CONCURRENCY:-1}
 volumes:

@@ -106,7 +106,8 @@ class BSRoformerSeparator:
                  output_format=OutputFormat.MP3_256.value,
                  batch_size=1,
                  overlap=2,
-                 stem_mode='4stem'):
+                 stem_mode='4stem',
+                 performance=None):
         """
         Initialize BS-RoFormer separator.
         
@@ -122,13 +123,16 @@ class BSRoformerSeparator:
         self.config_path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
         
         self.device = 'cpu' if cpu_separation else 'cuda'
-        self.performance = Inference.read('BS_ROFORMER')
+        self.performance = performance or Inference.read('BS_ROFORMER')
         self.compile = os.getenv('BS_ROFORMER_COMPILE') or 'off'
         if self.compile not in ('off', 'transformer'):
             raise ValueError('BS_ROFORMER_COMPILE must be off or transformer')
         if self.compile != 'off' and not (self.device == 'cuda' and torch.version.hip
                                            and self.performance == Inference()):
-            raise ValueError('Worker transformer compilation requires the reference FP32 ROCm policy')
+            if performance is None:
+                raise ValueError('Worker transformer compilation requires the reference FP32 ROCm policy')
+            # Only the reference graph was validated for persisted compilation.
+            self.compile = 'off'
         self.sample_rate = 44100
         self.batch_size = batch_size
         self.overlap = overlap
