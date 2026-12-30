@@ -28,6 +28,7 @@ interface State {
   /**
    * Random shifts parameter (Demucs).
    */
+  overlap?: number;
   randomShifts: number;
   /**
    * Output bitrate.
@@ -54,6 +55,7 @@ class DynamicMixModal extends React.Component<Props, State> {
       options: defaultDeformer,
       fission: undefined,
       precision: undefined,
+      overlap: undefined,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
       isCreating: false,
@@ -70,6 +72,7 @@ class DynamicMixModal extends React.Component<Props, State> {
       options: defaultDeformer,
       fission: undefined,
       precision: undefined,
+      overlap: undefined,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
       isCreating: false,
@@ -110,7 +113,8 @@ class DynamicMixModal extends React.Component<Props, State> {
         (this.state.model === 'deformer'
           ? this.state.options
           : {
-              random_shifts: this.state.randomShifts,
+              overlap: this.state.overlap,
+              random_shifts: this.state.model.startsWith('bs_roformer') ? undefined : this.state.randomShifts,
             }),
       bitrate: this.state.outputFormat,
     };
@@ -138,9 +142,14 @@ class DynamicMixModal extends React.Component<Props, State> {
       });
   };
 
-  handleModelChange = (newModel: string, options = defaultDeformer, fission?: FissionOptions): void => {
+  handleModelChange = (
+    newModel: string,
+    options = defaultDeformer,
+    fission?: FissionOptions,
+    overlap?: number
+  ): void => {
     const precision = newModel === this.state.model && !options.lowmem ? this.state.precision : undefined;
-    this.setState({ model: newModel, options, fission, precision });
+    this.setState({ model: newModel, options, fission, overlap, precision });
     console.log('Model change:', newModel);
   };
 

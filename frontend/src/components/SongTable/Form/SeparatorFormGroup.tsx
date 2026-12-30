@@ -15,12 +15,13 @@ import {
   MAX_RANDOM_SHIFT,
 } from '../../../Constants';
 import { SongData } from '../../../models/SongData';
+import QualityControls, { validOverlap } from './QualityControls';
 import FissionForm from './FissionForm';
 import {
   FissionOptions,
+  QualityCapabilities,
   FissionCapability,
   InferencePrecision,
-  isDemucsOrTasnet,
   Separator,
   SeparatorFamily,
 } from '../../../models/Separator';
@@ -29,13 +30,15 @@ interface Props {
   vocalTrack?: SongData;
   className: string;
   precision?: InferencePrecision;
-  handlePrecisionChange: (precision: InferencePrecision) => void;
-  handleModelChange: (newModel: string, options?: DeformerOptions, fission?: FissionOptions) => void;
+  handlePrecisionChange: (precision?: InferencePrecision) => void;
+  handleModelChange: (newModel: string, options?: DeformerOptions, fission?: FissionOptions, overlap?: number) => void;
   handleRandomShiftsChange: (newRandomShifts: number) => void;
   handleOutputFormatChange: (newOutputFormat: number) => void;
 }
 
 interface State {
+  quality: QualityCapabilities;
+  overlap?: number;
   fission: Partial<Record<Separator, FissionCapability>>;
   selection?: FissionOptions;
   enabled: boolean;
@@ -67,6 +70,7 @@ class SeparatorFormGroup extends React.Component<Props, State> {
   constructor(props: Props) {
     super(props);
     this.state = {
+      quality: {},
       fission: {},
       enabled: false,
       zfturbo: false,
@@ -122,6 +126,7 @@ class SeparatorFormGroup extends React.Component<Props, State> {
       .then(data => {
         if (!this.controller.signal.aborted) {
           this.setState({
+            quality: data.quality || {},
             fission: data.stem_fission || {},
             enabled: Boolean(data.deformer),
             zfturbo: Boolean(data.zfturbo),
@@ -137,6 +142,10 @@ class SeparatorFormGroup extends React.Component<Props, State> {
   }
 
   changeOptions = (options: DeformerOptions): void => {
+    const cap = this.state.quality.deformer?.[options.checkpoint];
+    if (cap) {
+      options = { ...options, overlap: validOverlap(cap, options.overlap) };
+    }
     this.setState({ options });
     this.props.handleModelChange('deformer', options);
   };
@@ -170,14 +179,24 @@ class SeparatorFormGroup extends React.Component<Props, State> {
   };
 
   onModelSelectChange = (model: Separator): void => {
-    this.setState({
-      selectedModel: model,
-    });
-    this.props.handleModelChange(model);
-    if (isDemucsOrTasnet(model)) {
-      // Demucs/Tasnet
-      this.props.handleRandomShiftsChange(this.state.randomShifts);
+    const cap = model !== 'deformer' ? this.state.quality[model] : undefined;
+    const randomShifts = cap?.default_shifts ?? 0;
+    this.setState({ selectedModel: model, randomShifts, overlap: cap?.default_overlap });
+    this.props.handleModelChange(model, undefined, undefined, cap?.default_overlap);
+    this.props.handleRandomShiftsChange(randomShifts);
+  };
+
+  resetInference = (): void => {
+    const { selectedModel: model, options, selection, fission } = this.state;
+    const sf = fission[model];
+    if (model === 'deformer') {
+      this.changeOptions({ ...options, lowmem: false, overlap: undefined });
+    } else if (sf) {
+      this.selectFission(model, { quality: sf.default_quality, input: selection?.input });
+    } else {
+      this.onModelSelectChange(model);
     }
+    this.props.handlePrecisionChange(undefined);
   };
 
   onRandomShiftFocusOut = (event: React.FocusEvent<HTMLInputElement>): void => {
@@ -210,11 +229,15 @@ class SeparatorFormGroup extends React.Component<Props, State> {
   render(): JSX.Element {
     const { selectedModel, selectedModelFamily, randomShifts, output_format: bitrate } = this.state;
     const { className } = this.props;
+    const cap =
+      selectedModel === 'deformer'
+        ? this.state.quality.deformer?.[this.state.options.checkpoint]
+        : this.state.quality[selectedModel];
 
     const randomShiftLabel = 'Random shifts';
     const randomShiftRenderTooltip = (props: OverlayInjectedProps) => {
       const text =
-        'Number of random shifts for equivariant stabilization. Higher values improve quality at the cost of longer processing times.';
+        'Number of random shifts for equivariant stabilization. Zero disables shifts. One uses a random time offset. More shifts may improve consistency but take longer.';
       return (
         <Tooltip id="status-tooltip" {...props}>
           {text}
@@ -349,6 +372,7 @@ class SeparatorFormGroup extends React.Component<Props, State> {
           <FissionForm
             model={selectedModel}
             selection={this.state.selection}
+            numeric={Boolean(cap?.presets)}
             capability={this.state.fission[selectedModel]}
             change={this.selectFission}
             track={this.props.vocalTrack}
@@ -420,6 +444,23 @@ class SeparatorFormGroup extends React.Component<Props, State> {
         {selectedModelFamily === 'bs_roformer' && bsRoformerVariantPicker}
         {(selectedModelFamily === 'deformer' || selectedModelFamily === 'bs_roformer') &&
           this.renderPrecision(selectedModelFamily)}
+        {cap && (
+          <QualityControls
+            capability={cap}
+            preset={cap.presets ? this.state.selection?.quality : undefined}
+            overlap={selectedModel === 'deformer' ? this.state.options.overlap : this.state.overlap}
+            change={(overlap, quality) => {
+              if (selectedModel === 'deformer') {
+                this.changeOptions({ ...this.state.options, overlap });
+              } else if (quality) {
+                this.selectFission(selectedModel, { ...this.state.selection, quality });
+              } else {
+                this.setState({ overlap });
+                this.props.handleModelChange(selectedModel, undefined, undefined, overlap);
+              }
+            }}
+          />
+        )}
         {selectedModelFamily === 'demucs' && (
           <Form.Group className="mb-0 mt-2">
             <Form.Label id={randomShiftId}>
@@ -427,19 +468,39 @@ class SeparatorFormGroup extends React.Component<Props, State> {
             </Form.Label>
             <Form.Row>
               <Col xs={6}>
-                <Form.Control
-                  type="number"
-                  min={0}
-                  max={MAX_RANDOM_SHIFT}
-                  step={1}
-                  defaultValue={randomShifts}
-                  placeholder="1"
-                  onChange={randomShiftOnChange}
-                  onBlur={(e: React.FocusEvent<HTMLInputElement, Element>) => this.onRandomShiftFocusOut(e)}
-                />
+                {cap?.shifts ? (
+                  <Form.Control
+                    as="select"
+                    size="sm"
+                    aria-label="Random shifts"
+                    value={randomShifts}
+                    onChange={randomShiftOnChange}>
+                    {cap.shifts.map(n => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </Form.Control>
+                ) : (
+                  <Form.Control
+                    type="number"
+                    min={0}
+                    max={MAX_RANDOM_SHIFT}
+                    step={1}
+                    defaultValue={randomShifts}
+                    placeholder="1"
+                    onChange={randomShiftOnChange}
+                    onBlur={(e: React.FocusEvent<HTMLInputElement, Element>) => this.onRandomShiftFocusOut(e)}
+                  />
+                )}
               </Col>
             </Form.Row>
           </Form.Group>
+        )}
+        {cap && (
+          <button type="button" className="btn btn-link btn-sm p-0 mt-2" onClick={this.resetInference}>
+            Reset inference settings
+          </button>
         )}
         <Form.Row className="mt-2">
           <Col xs={6}>

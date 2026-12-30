@@ -64,3 +64,47 @@ assert.doesNotMatch(vocal, /static\/n/);
 assert.deepStrictEqual(partsFor('stem_fission_dereverb'), ['dry_vocals', 'reverb']);
 assert.deepStrictEqual(getMixModelPresentation({separator:'stem_fission_small',extra_info:['256 kbps','Medium']}),
   {label:'Stem Fission Small 4-stem',details:['MP3']});
+
+const { default: Quality, validOverlap } = require('./src/components/SongTable/Form/QualityControls');
+const sparse = { overlaps: [.125, .375, .75], default_overlap: .375 };
+assert.strictEqual(validOverlap(sparse, .25), .375);
+assert.strictEqual(validOverlap(sparse, .125), .125);
+const markup = renderToStaticMarkup(React.createElement(Quality, { capability: sparse, overlap: .375 }));
+assert.match(markup, /aria-valuetext="37.5%"/);
+assert.match(markup, /max="2"/);
+assert.match(markup, /step="1"/);
+assert.strictEqual(renderToStaticMarkup(React.createElement(Quality, {
+  capability: { overlaps: [.5], default_overlap: .5 },
+})), '');
+const largeCap = { overlaps: [.5, .75], default_overlap: .75, presets: {
+  medium: { overlap: .5, refinement_passes: 1 },
+  high: { overlap: .5, refinement_passes: 3 },
+  highest: { overlap: .75, refinement_passes: 3 },
+}};
+let picked;
+const slider = new Quality({ capability: largeCap, preset: 'medium', change: (o, q) => { picked = [o, q]; } });
+const input = slider.render().props.children[0].props.children[1];
+input.props.onChange({ target: { value: '1' } });
+assert.deepStrictEqual(picked, [.75, 'highest']);
+assert.match(renderToStaticMarkup(React.createElement(Quality, {
+  capability: largeCap, preset: 'highest',
+})), /<option value="1" disabled/);
+const Group = require('./src/components/SongTable/Form/SeparatorFormGroup').default;
+let changes;
+const control = new Group({
+  handleModelChange: (...args) => { changes = args; },
+  handleRandomShiftsChange: n => { assert.strictEqual(n, 0); },
+  handlePrecisionChange: p => { assert.strictEqual(p, undefined); },
+});
+control.setState = change => Object.assign(control.state, change);
+control.state.quality = { htdemucs: { default_overlap: .25 }, deformer: { s: sparse } };
+control.changeOptions({ checkpoint: 's', mode: 4, overlap: .5 });
+assert.strictEqual(changes[1].overlap, .375);
+control.onModelSelectChange('htdemucs');
+assert.strictEqual(changes[3], .25);
+control.onModelSelectChange('spleeter');
+assert.strictEqual(changes[3], undefined);
+control.state.fission.stem_fission_dereverb = { default_quality: 'highest' };
+control.selectFission('stem_fission_dereverb', { quality: 'medium', input: 'isolated' });
+control.resetInference();
+assert.deepStrictEqual(changes[2], { quality: 'highest', input: 'isolated' });

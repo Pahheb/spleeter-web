@@ -23,3 +23,11 @@ Added per-pass Large continuation using complete FP32 target and complement stat
 ## Demucs v4
 
 V2 Demucs jobs now persist a seed, explicit shift offsets per ensemble member and a schedule of adjacent sample ranges. Restore only one stream in RAM at a time. Native cache identities include loaded state tensors, package code and the complete schedule. V1 Demucs jobs retain restart behavior. Compared 32 mock bag combinations with installed apply_model and restored across shift and member transitions. All 36 targeted tests passed.
+
+## Hardware qualification
+
+The read-only DeFormer weight mount initially prevented the upstream lock. A private disposable symlink directory resolved it. A single paced S FP16 four-second synthetic probe then jumped from 70 to 90 C in 200 ms and was aborted by the external guard. No usable timing. Do not retry heavy DeFormer on this laptop. Tightened the guard to 78 C edge with 50 ms sampling for remaining GPU checks. No system configuration changes.
+
+## Interface
+
+The shared static and dynamic form maps slider indices to capability values, restores valid defaults, exposes discrete Demucs shifts and separate Large passes, and keeps vocal input on reset. React controls and legacy preset fallback tests, changed-file ESLint and TypeScript with the existing relaxed catch flag passed in the Node 16 preview image.

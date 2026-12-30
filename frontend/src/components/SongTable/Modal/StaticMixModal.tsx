@@ -29,6 +29,7 @@ interface State {
   /**
    * Random shifts parameter (Demucs).
    */
+  overlap?: number;
   randomShifts: number;
   /**
    * Output format/bitrate.
@@ -56,6 +57,7 @@ class StaticMixModal extends React.Component<Props, State> {
       options: defaultDeformer,
       fission: undefined,
       precision: undefined,
+      overlap: undefined,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
       selected: [],
@@ -73,6 +75,7 @@ class StaticMixModal extends React.Component<Props, State> {
       options: defaultDeformer,
       fission: undefined,
       precision: undefined,
+      overlap: undefined,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
       selected: [],
@@ -114,7 +117,8 @@ class StaticMixModal extends React.Component<Props, State> {
         (this.state.model === 'deformer'
           ? this.state.options
           : {
-              random_shifts: this.state.randomShifts,
+              overlap: this.state.overlap,
+              random_shifts: this.state.model.startsWith('bs_roformer') ? undefined : this.state.randomShifts,
             }),
       bitrate: this.state.outputFormat,
       parts: this.state.selected,
@@ -151,10 +155,22 @@ class StaticMixModal extends React.Component<Props, State> {
     }));
   };
 
-  handleModelChange = (newModel: string, options = defaultDeformer, fission?: FissionOptions): void => {
+  handleModelChange = (
+    newModel: string,
+    options = defaultDeformer,
+    fission?: FissionOptions,
+    overlap?: number
+  ): void => {
     const reset = newModel !== this.state.model || options.mode !== this.state.options.mode;
     const precision = newModel === this.state.model && !options.lowmem ? this.state.precision : undefined;
-    this.setState({ model: newModel, options, fission, precision, selected: reset ? [] : this.state.selected });
+    this.setState({
+      model: newModel,
+      options,
+      fission,
+      overlap,
+      precision,
+      selected: reset ? [] : this.state.selected,
+    });
     console.log('Model change:', newModel);
   };
 

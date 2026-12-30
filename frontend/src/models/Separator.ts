@@ -143,3 +143,15 @@ export function getMixModelPresentation(mix: {
     details: format ? [format.endsWith(' kbps') ? 'MP3' : format] : [],
   };
 }
+
+export interface QualityCapability {
+  overlaps: number[];
+  default_overlap: number;
+  shifts?: number[];
+  default_shifts?: number;
+  presets?: Partial<Record<FissionOptions['quality'], { overlap: number; refinement_passes: number | null }>>;
+}
+
+export type QualityCapabilities = Partial<Record<Exclude<Separator, 'deformer'>, QualityCapability>> & {
+  deformer?: Record<string, QualityCapability>;
+};

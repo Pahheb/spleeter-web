@@ -13,6 +13,7 @@ interface Props {
   model: Separator;
   selection: FissionOptions;
   capability?: FissionCapability;
+  numeric?: boolean;
   track?: SongData;
   precision?: InferencePrecision;
   change: (model: Separator, options?: FissionOptions) => void;
@@ -79,23 +80,25 @@ export default class FissionForm extends React.Component<Props> {
           </>
         )}
         <Form.Row className="mt-2">
-          <Col>
-            <Form.Label htmlFor="fission-quality">Quality</Form.Label>
-            <Form.Control
-              as="select"
-              id="fission-quality"
-              size="sm"
-              value={selection.quality}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-                change(model, { ...selection, quality: e.target.value as FissionOptions['quality'] })
-              }>
-              {capability.quality.map(q => (
-                <option key={q} value={q}>
-                  {q[0].toUpperCase() + q.slice(1)}
-                </option>
-              ))}
-            </Form.Control>
-          </Col>
+          {!this.props.numeric && (
+            <Col>
+              <Form.Label htmlFor="fission-quality">Quality</Form.Label>
+              <Form.Control
+                as="select"
+                id="fission-quality"
+                size="sm"
+                value={selection.quality}
+                onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
+                  change(model, { ...selection, quality: e.target.value as FissionOptions['quality'] })
+                }>
+                {capability.quality.map(q => (
+                  <option key={q} value={q}>
+                    {q[0].toUpperCase() + q.slice(1)}
+                  </option>
+                ))}
+              </Form.Control>
+            </Col>
+          )}
           <Col>
             <Form.Label htmlFor="fission-precision">Inference precision</Form.Label>
             <Form.Control

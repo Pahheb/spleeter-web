@@ -11,12 +11,12 @@ import './MixModalForm.css';
 interface Props {
   song: SongData;
   precision?: InferencePrecision;
-  handlePrecisionChange: (precision: InferencePrecision) => void;
+  handlePrecisionChange: (precision?: InferencePrecision) => void;
   model: string;
   mode: number;
   selected: string[];
   handleCheckboxChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
-  handleModelChange: (newModel: string, options?: DeformerOptions, fission?: FissionOptions) => void;
+  handleModelChange: (newModel: string, options?: DeformerOptions, fission?: FissionOptions, overlap?: number) => void;
   handleRandomShiftsChange: (newRandomShifts: number) => void;
   handleOutputFormatChange: (newOutputFormat: number) => void;
 }
