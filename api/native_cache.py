@@ -1,0 +1,169 @@
+"""Private, bounded, exact FP32 native stems. No encoded inputs or pickle on read."""
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+
+LOG = logging.getLogger(__name__)
+ENTRY = re.compile(r'[a-f0-9]{64}-[a-f0-9]{64}\.f32')
+
+
+def digest(path):
+    with open(path, 'rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+
+def enabled(policy):
+    return bool(os.getenv('NATIVE_CACHE_DIR')) and policy.precision == 'fp32'
+
+
+def identity(source, wave, device, model, options, files):
+    from importlib.metadata import version
+    import numpy as np
+    import torch
+    # The same input can decode differently across library revisions. Include
+    # the actual samples too, without making a second full-length copy.
+    pcm = np.asarray(wave)
+    decoded = hashlib.sha256()
+    for channel in pcm.reshape(-1, pcm.shape[-1]):
+        for start in range(0, len(channel), 2**18):
+            decoded.update(np.ascontiguousarray(channel[start:start + 2**18]))
+    if options['policy']['rotary'] == 'complex':
+        files = [*files, Path(__file__).parent / 'separators' / 'rotary.py']
+    # Invalidate on changes to pinned weights, configuration, local adapter,
+    # operator backend, precision or the shared execution policy.
+    gpu = torch.cuda.get_device_properties(0) if device == 'cuda' else None
+    if gpu and torch.version.hip and torch.cuda.tunable.is_enabled():
+        # Include the actual loaded solutions, even for an external worker
+        # configuration. Never reuse eager results as tuned FP32 predictions.
+        options = dict(options, tuning=sorted(torch.cuda.tunable.get_results()))
+    data = dict(source=digest(source), model=model, options=options,
+                decoded=decoded.hexdigest(), shape=pcm.shape, dtype=str(pcm.dtype),
+                dependencies={name: version(name) for name in (
+                    ('torchaudio',) if model == 'deformer' else ('rotary-embedding-torch', 'einops'))},
+                files=[digest(path) for path in files],
+                policy=digest(Path(__file__).with_name('performance.py')),
+                torch=torch.__version__, threads=torch.get_num_threads(),
+                device=device, gpu=gpu.name if gpu else None,
+                hip=torch.version.hip, cuda=torch.version.cuda)
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+class NativeCache:
+    def __init__(self, path, limit):
+        from filelock import FileLock
+        self.root = Path(path) / 'native-v1'
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.limit = limit
+        self.index = FileLock(self.root / 'index.lock')
+
+    def _entries(self):
+        return [p for p in self.root.glob('*.f32') if ENTRY.fullmatch(p.name)
+                and not p.is_symlink() and p.is_file()]
+
+    def _make_room(self, size):
+        files = sorted(self._entries(), key=lambda p: p.stat().st_mtime_ns)
+        used = sum(p.stat().st_size for p in files)
+        for path in files:
+            if used + size <= self.limit:
+                break
+            used -= path.stat().st_size
+            path.unlink()
+
+    def _read(self, key, names, frames, size):
+        import numpy as np
+        with self.index:
+            self._make_room(0)
+            for path in self._entries():
+                if not path.name.startswith(key + '-'):
+                    continue
+                if path.stat().st_size != size or digest(path) != path.stem.split('-')[1]:
+                    LOG.warning('Discarding invalid native cache entry')
+                    path.unlink()
+                    continue
+                # Private copy-on-write mapping survives eviction on Linux and
+                # prevents downstream tensor operations from changing the file.
+                data = np.memmap(path, mode='c', dtype='<f4', shape=(len(names), 2, frames))
+                path.touch()
+                return dict(zip(names, data))
+        return None
+
+    def _write(self, key, names, frames, size, outputs):
+        import numpy as np
+        with self.index:
+            # One writer owns staging, including cleanup after child termination.
+            for path in self.root.glob('write-*.part'):
+                path.unlink()
+            if shutil.disk_usage(self.root).free < size + 256 * 1024**2:
+                LOG.warning('Insufficient disk space for native cache')
+                return
+            self._make_room(size)
+            sha = hashlib.sha256()
+            with tempfile.NamedTemporaryFile(dir=self.root, prefix='write-', suffix='.part', delete=False) as handle:
+                staging = Path(handle.name)
+                try:
+                    for name in names:
+                        value = np.asarray(outputs[name])
+                        if value.shape != (2, frames) or value.dtype != np.dtype('<f4'):
+                            raise ValueError('Expected native FP32 stereo stems')
+                        for channel in value:
+                            for start in range(0, frames, 2**18):
+                                chunk = np.ascontiguousarray(channel[start:start + 2**18])
+                                if not np.isfinite(chunk).all():
+                                    raise ValueError('Non-finite cache input')
+                                sha.update(chunk)
+                                handle.write(chunk)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                    staging.replace(self.root / f'{key}-{sha.hexdigest()}.f32')
+                finally:
+                    staging.unlink(missing_ok=True)
+
+    def get(self, key, names, frames, compute):
+        from filelock import FileLock
+        size = len(names) * 2 * frames * 4
+        if size > self.limit:
+            with self.index:
+                self._make_room(0)
+            return compute()
+        # Bounded stripe locks coalesce identical misses, without holding the
+        # eviction lock through inference. Different keys can compute in parallel.
+        with FileLock(self.root / f'{key[:2]}.lock'):
+            outputs = self._read(key, names, frames, size)
+            if outputs is not None:
+                LOG.info('Native FP32 cache hit')
+                return outputs
+            outputs = compute()
+            try:
+                self._write(key, names, frames, size, outputs)
+            except OSError:
+                LOG.warning('Could not persist native cache', exc_info=True)
+            return outputs
+
+
+def cached(key, names, frames, compute):
+    from .performance import positive
+    limit = positive('NATIVE_CACHE_MIB', 4096) * 1024**2
+    try:
+        cache = NativeCache(os.environ['NATIVE_CACHE_DIR'], limit)
+    except OSError:
+        LOG.warning('Could not open native cache, bypassing it', exc_info=True)
+        return compute()
+    started = False
+
+    def once():
+        nonlocal started
+        started = True
+        return compute()
+
+    try:
+        return cache.get(key, names, frames, once)
+    except OSError:
+        if started:
+            raise
+        LOG.warning('Could not read native cache, bypassing it', exc_info=True)
+        return compute()

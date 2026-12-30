@@ -73,8 +73,15 @@ def separate(job):
     if device == 'cpu':
         os.environ['CUDA_VISIBLE_DEVICES'] = '-1'
         os.environ['HIP_VISIBLE_DEVICES'] = '-1'
-    logging.warning('Separating model=%s requested=%s backend=%s precision=FP32', job['separator'], choice, device)
     model = get_separator(job['separator'], job['args'], job['bitrate'], device == 'cpu')
+    policy = getattr(model, 'performance', None)
+    tuning = os.getenv('ROCM_TUNING_FILE')
+    if device == 'rocm' and tuning and policy and policy.precision == 'fp32':
+        from .tuning import replay_tuning
+        replay_tuning(tuning)
+    logging.warning('Separating model=%s requested=%s backend=%s precision=%s attention=%s rotary=%s',
+                    job['separator'], choice, device, policy.precision.upper() if policy else 'FP32',
+                    policy.attention if policy else 'default', policy.rotary if policy else 'default')
     try:
         if job['parts'] is None:
             model.separate_into_parts(job['source'], job['destination'])

@@ -1,8 +1,5 @@
-import torch
 from torch import nn, einsum
 import torch.nn.functional as F
-
-from torch.nn.attention import SDPBackend, sdpa_kernel
 
 """
 Code adapted from https://github.com/Anjok07/ultimatevocalremovergui/blob/v5.6.0_roformer_add%2Bdirectml/lib_v5/bs_roformer.py and https://github.com/lucidrains/BS-RoFormer which are copyrighted under the terms of the MIT license.
@@ -24,10 +21,6 @@ class Attend(nn.Module):
 
     def flash_attn(self, q, k, v):
         dropout = self.dropout if self.training else 0.
-        if q.is_cuda and torch.version.hip:
-            # HIP tensors report is_cuda too. Do not select NVIDIA-specific kernels.
-            with sdpa_kernel(SDPBackend.MATH):
-                return F.scaled_dot_product_attention(q, k, v, dropout_p=dropout)
         return F.scaled_dot_product_attention(q, k, v, dropout_p=dropout)
 
     def forward(self, q, k, v):

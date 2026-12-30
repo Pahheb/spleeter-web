@@ -1,8 +1,6 @@
 from __future__ import unicode_literals
 
 from django.conf import settings
-from yt_dlp import YoutubeDL
-from yt_dlp.utils import DownloadError
 from youtube_title_parse import get_artist_title
 
 """
@@ -15,6 +13,11 @@ def get_meta_info(url):
 
     :param url: YouTube video URL
     """
+    # Keep yt-dlp's lazy imports out of the inference worker. Inductor
+    # inspects loaded modules when serializing compiled graph cache keys.
+    from yt_dlp import YoutubeDL
+    from yt_dlp.utils import DownloadError
+
     opts = {
         'format': 'bestaudio/best',
         'forcefilename': True,
@@ -87,6 +90,8 @@ def download_audio(url, path_template):
         'verbose': settings.YOUTUBEDL_VERBOSE,
         'remote_components': ['ejs:github', 'ejs:npm']
     }
+
+    from yt_dlp import YoutubeDL
 
     # Retry mechanism is handled on Celery's side
     with YoutubeDL(opts) as ydl:

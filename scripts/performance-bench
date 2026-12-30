@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Run only disposable, offline workers with a private input and model copy.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${BENCH_DIR:?Use a private directory outside the checkout}"
+: "${BENCH_IMAGE:?Use a locally built worker image}"
+[[ $BENCH_DIR = /* && -d $BENCH_DIR/models ]] || {
+    echo 'Expected an absolute BENCH_DIR containing a private models/ copy' >&2
+    exit 2
+}
+[[ $# -ge 2 ]] || { echo 'Usage: scripts/performance-bench cpu|rocm COMMAND ...' >&2; exit 2; }
+devices=()
+case $1 in
+    cpu) ;;
+    rocm)
+        : "${ROCM_RENDER_DEVICE:?Choose a render node}"
+        devices+=(--device=/dev/kfd --device="$ROCM_RENDER_DEVICE"
+                  --group-add "$(stat -c %g "$ROCM_RENDER_DEVICE")"
+                  --group-add "$(getent group video | cut -d: -f3)") ;;
+    *) echo 'Expected cpu or rocm' >&2; exit 2 ;;
+esac
+shift
+mkdir -p "$BENCH_DIR/cache/torch/kernels" "$BENCH_DIR/miopen-db" "$BENCH_DIR/miopen-cache"
+exec 9>"$BENCH_DIR/benchmark.lock"
+flock -n 9 || { echo 'Another benchmark owns this directory' >&2; exit 1; }
+args=()
+if [[ -n ${BENCH_CORES:-} ]]; then args+=(--cpuset-cpus="$BENCH_CORES"); fi
+exec timeout -k 30s "${BENCH_TIMEOUT:-1800s}" docker run --init --rm --pull never --network none \
+    "${devices[@]}" "${args[@]}" --memory="${BENCH_MEMORY:-18g}" --memory-swap="${BENCH_MEMORY:-18g}" \
+    -e DJANGO_SETTINGS_MODULE=django_react.settings_docker -e PYTHONPATH=/webapp -e PYTHONUNBUFFERED=1 \
+    -e DEFORMER_ENABLED=1 -e DEFORMER_ZFTURBO=1 -e DEFORMER_OFFLINE=1 \
+    -e OMP_NUM_THREADS="${BENCH_THREADS:-8}" -e MKL_NUM_THREADS="${BENCH_THREADS:-8}" -e OPENBLAS_NUM_THREADS=1 \
+    -e XDG_CACHE_HOME=/bench/cache -e MIOPEN_USER_DB_PATH=/bench/miopen-db \
+    -e MIOPEN_CUSTOM_CACHE_DIR=/bench/miopen-cache -e TORCHINDUCTOR_COMPILE_THREADS=1 \
+    -e TORCHINDUCTOR_CACHE_DIR=/bench/inductor -e TRITON_CACHE_DIR=/bench/triton \
+    -v "$PWD/api:/webapp/api:ro" -v "$PWD/scripts:/webapp/scripts:ro" \
+    -v "$PWD/django_react:/webapp/django_react:ro" -v "$BENCH_DIR:/bench" \
+    -v "$BENCH_DIR/models:/webapp/pretrained_models" --entrypoint /usr/bin/env "$BENCH_IMAGE" "$@"

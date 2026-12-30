@@ -1,5 +1,6 @@
-"""Opt-in local FP32 benchmark. Raw reference arrays must stay outside the repository."""
+"""Opt-in local benchmark. Raw reference arrays must stay outside the repository."""
 import argparse
+from contextlib import nullcontext
 import json
 from importlib.util import find_spec
 import os
@@ -25,22 +26,81 @@ def main():
     parser.add_argument('--device', choices=['cpu', 'rocm', 'cuda'], default='cpu')
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--shifts', type=int, default=0)
-    parser.add_argument('--reference', type=Path, help='Private .npy reference written on CPU, read on GPU')
+    parser.add_argument('--reference', type=Path, help='Compare with .npy on either device, create missing CPU reference')
     parser.add_argument('--save-output', type=Path, help='Write private raw outputs from either backend')
     parser.add_argument('--lowmem', action='store_true', help='Use optional ZFTurbo DeFormerLowMem')
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument('--profile', action='store_true', help='Instrument the first pass only')
+    profiles.add_argument('--operator-profile', action='store_true', help='Detailed memory and dispatch on short probes')
+    parser.add_argument('--threads', type=int)
+    parser.add_argument('--truth', type=Path, help='Aligned native ground truth in reference order')
+    from .performance import ATTENTION, PRECISIONS
+    parser.add_argument('--attention', choices=ATTENTION)
+    parser.add_argument('--precision', choices=PRECISIONS)
+    parser.add_argument('--rotary', choices=('reference', 'complex'))
+    parser.add_argument('--stems', nargs='+', help='Decode a subset of native names for a static mix')
+    parser.add_argument('--batch-size', type=int)
+    parser.add_argument('--slice-elements', type=int)
+    parser.add_argument('--slots', type=int)
+    parser.add_argument('--attention-rows', type=int)
+    parser.add_argument('--mlp-rows', type=int, help='Independent positions per joint MLP call')
+    parser.add_argument('--tuning-file', type=Path, help='Read a private ROCm TunableOp CSV, no online tuning')
+    parser.add_argument('--compile', choices=('ff', 'transformer', 'fusion', 'bottleneck'))
     args = parser.parse_args()
+    if args.compile and (args.profile or args.operator_profile):
+        parser.error('Profile and compile in separate runs to avoid tracing instrumentation')
+    if args.compile and not (args.model.startswith('deformer_') or args.model == 'bs_roformer_6s'):
+        parser.error('Compilation probes require DeFormer or BS-RoFormer')
+    if args.compile and args.lowmem and args.compile == 'bottleneck':
+        parser.error('ZFTurbo bypasses the original bottleneck forward')
+    family = 'DEFORMER' if args.model.startswith('deformer_') else 'BS_ROFORMER'
+    if args.batch_size is not None:
+        if family != 'DEFORMER' and args.model != 'bs_roformer_6s':
+            parser.error('Batch override requires DeFormer or BS-RoFormer')
+        key = 'DEFORMER_LOWMEM' if args.lowmem else family
+        os.environ[key + '_BATCH_SIZE'] = str(args.batch_size)
+    if args.slots is not None and not args.lowmem:
+        parser.error('Slots require --lowmem')
+    if args.slice_elements is not None and args.lowmem:
+        parser.error('Activation slicing is for Meta. Use --attention-rows and --mlp-rows for LowMem.')
+    for key, value in (('SLICE_ELEMENTS', args.slice_elements), ('ATTENTION_ROWS', args.attention_rows),
+                       ('SLOTS_PER_DECODE', args.slots), ('MLP_ROWS', args.mlp_rows)):
+        if value is not None:
+            if family != 'DEFORMER':
+                parser.error('DeFormer tuning requires a DeFormer model')
+            os.environ['DEFORMER_' + key] = str(value)
+    if args.precision or args.attention or args.rotary:
+        if family != 'DEFORMER' and args.model != 'bs_roformer_6s':
+            parser.error('Precision and attention settings require DeFormer or BS-RoFormer')
+        if args.rotary:
+            os.environ[family + '_ROTARY'] = args.rotary
+        if args.precision:
+            os.environ[family + '_PRECISION'] = args.precision
+        if args.attention:
+            os.environ[family + '_ATTENTION'] = args.attention
+    if args.threads is not None:
+        if args.threads < 1:
+            parser.error('Threads must be positive')
+        for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
+            os.environ[key] = str(args.threads)
+    if args.truth and not args.reference:
+        parser.error('Ground truth requires a matching reference')
+    if args.reference and not args.reference.exists() and (args.device != 'cpu' or args.truth):
+        parser.error('Missing reference')
     if args.lowmem and not args.model.startswith('deformer_'):
         parser.error('--lowmem requires a DeFormer checkpoint')
     if args.shifts < 0:
         parser.error('Shifts cannot be negative')
-    if args.runs < 1:
-        parser.error('At least one run required')
+    if args.runs < 0:
+        parser.error('Use zero for first-pass only')
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'django_react.settings')
     import django
     django.setup()
     import torch
     from .devices import resolve
     from .tasks import get_separator
+    if args.threads:
+        torch.set_num_threads(args.threads)
     device = resolve(args.device)
     gpu = device != 'cpu'
 
@@ -49,6 +109,12 @@ def main():
             torch.cuda.synchronize()
         return time.perf_counter()
 
+    tuning = None
+    if args.tuning_file:
+        if device != 'rocm':
+            parser.error('TunableOp replay requires the ROCm worker')
+        from .tuning import replay_tuning
+        tuning = replay_tuning(args.tuning_file)
     if gpu:
         torch.cuda.reset_peak_memory_stats()
 
@@ -60,11 +126,26 @@ def main():
             options['lowmem'] = True
         model_id = 'deformer'
     separator = get_separator(model_id, options, 0, not gpu)
+    mode = getattr(separator, 'performance', None)
+    if getattr(separator, 'compile', 'off') != 'off':
+        parser.error('Unset BS_ROFORMER_COMPILE and use --compile for isolated measurements')
+    if mode:
+        options.update(attention=mode.attention, rotary=mode.rotary)
+        if args.compile and (mode.attention == 'tiled' or
+                             (mode.attention == 'auto' and mode.precision != 'fp32' and device == 'rocm')):
+            parser.error('Use native SDPA for Inductor trials, separately from tiled attention')
     start = clock()
     model = separator.load() if model_id == 'deformer' else separator.get_model()
     loaded = clock()
+    compilation = {}
+    if args.compile:
+        from .compilation import prepare
+        compilation = prepare(model.model if model_id == 'deformer' else model, args.compile)
+    prepared = clock()
     if model_id == 'deformer':
-        options.update(batch_size=separator.batch, low_memory='zfturbo' if separator.zfturbo else separator.low,
+        options.update(attention_rows=getattr(model.model, 'attention_chunk_rows', separator.rows),
+                       mlp_rows=separator.mlp_tokens, slots=getattr(model.model, 'slots_per_decode', None),
+                       batch_size=separator.batch, low_memory='zfturbo' if separator.zfturbo else separator.low,
                        slice_elements=None if separator.zfturbo else separator.slice_elements)
     elif model_id == 'bs_roformer_6s':
         options.update(batch_size=int(separator.config.inference.batch_size),
@@ -72,6 +153,18 @@ def main():
                        segment_frames=int(separator.config.inference.dim_t))
     else:
         options.update(segment=separator.segment, overlap=separator.overlap)
+
+    native = []
+    if model_id == 'deformer':
+        from .stems import NATIVE
+        native = list(NATIVE)
+    elif model_id == 'bs_roformer_6s':
+        native = list(separator.config.training.instruments)
+    names = args.stems or native
+    if args.stems and (len(set(names)) != len(names) or not set(names).issubset(native)):
+        parser.error('Expected distinct native stem names')
+    if native:
+        options['names'] = names
 
     # Fixed FFmpeg stereo decode for all backends. Benchmark model time independently of codecs.
     pcm = subprocess.check_output(['ffmpeg', '-v', 'error', '-nostdin', '-i', str(args.audio),
@@ -83,13 +176,34 @@ def main():
         random.seed(0)
         torch.manual_seed(0)
         if model_id == 'deformer':
-            return list(separator.infer(model, wave, 44100).values())
+            return list(separator.infer(model, wave, 44100, names).values())
         if model_id == 'bs_roformer_6s':
-            return [torch.from_numpy(x) for x in separator.demix(wave.numpy(), model).values()]
+            return [torch.from_numpy(x) for x in separator.demix(wave.numpy(), model, names).values()]
         return list(separator.infer(model, wave))
 
-    values = infer()
+    profile = {}
+    tracing = nullcontext()
+    if args.operator_profile:
+        from .profiling import profile_operators
+        tracing = profile_operators(profile)
+    elif args.profile:
+        from .profiling import profile_window
+        tracing = profile_window(model.model if model_id == 'deformer' else model, gpu, profile)
+    windows = []
+
+    def count_windows(module, inputs):
+        windows.append(inputs[0].shape[0])
+
+    counter = nullcontext()
+    if native:
+        network = model.model if model_id == 'deformer' else model
+        counter = network.register_forward_pre_hook(count_windows)
+    decoded = clock()
+    with counter, tracing:
+        values = infer()
     first = clock()
+    if compilation:
+        compilation['first_graphs'] = len(compilation['backend_s'])
     with tempfile.TemporaryDirectory() as tmp:
         for i, value in enumerate(values):
             if value.shape != wave.shape or not torch.isfinite(value).all():
@@ -98,7 +212,8 @@ def main():
                             '-i', '-', '-c:a', 'pcm_f32le', str(Path(tmp, f'{i}.wav'))],
                            input=value.T.contiguous().numpy().tobytes(), check=True)
     end = clock()
-    del values
+    if args.runs:
+        del values
     timings = []
     for i in range(args.runs):
         t = clock()
@@ -108,13 +223,21 @@ def main():
             raise RuntimeError('Invalid timed model output')
         if i < args.runs - 1:
             del values
+    if compilation:
+        from .compilation import summarize
+        summarize(compilation)
     duration = wave.size(-1) / 44100
-    median = statistics.median(timings)
+    median = statistics.median(timings) if timings else None
     report = dict(model=args.model, options=options, runtime=torch.__version__, backend=device,
-                  gpu=torch.cuda.get_device_name() if gpu else None, precision='FP32',
+                  gpu=torch.cuda.get_device_name() if gpu else None, precision=mode.precision.upper() if mode else 'FP32',
+                  profile=profile, tuning=tuning, threads=torch.get_num_threads(), compilation=compilation,
+                  windows=sum(windows) or None, batches=len(windows) or None,
+                  warm_per_window_s=median/sum(windows) if windows and timings else None,
+                  setup_s=prepared-loaded, decode_s=decoded-prepared, first_s=first-decoded,
+                  validate_encode_s=end-first,
                   frames=wave.size(-1), channels=2, stems=len(values), duration_s=duration,
                   load_s=loaded-start, decode_and_first_inference_s=first-loaded,
-                  inference_s=timings, median_s=median, end_to_end_s=end-start, rtf=median/duration,
+                  inference_s=timings, median_s=median, end_to_end_s=end-start, rtf=median/duration if timings else None,
                   peak_allocated_bytes=torch.cuda.max_memory_allocated() if gpu else None,
                   peak_reserved_bytes=torch.cuda.max_memory_reserved() if gpu else None,
                   host_max_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
@@ -125,17 +248,20 @@ def main():
         with args.save_output.open('xb') as handle:
             np.save(handle, np.stack([v.numpy() for v in values]), allow_pickle=False)
     if args.reference:
-        if gpu:
+        if args.reference.exists():
+            from .quality import compare
             ref = np.load(args.reference, mmap_mode='r', allow_pickle=False)
+            if args.stems and len(ref) == len(native):
+                ref = ref[[native.index(name) for name in names]]
             if ref.shape != (len(values), *wave.shape):
                 raise ValueError('Reference shape mismatch')
-            errors = []
-            for value, baseline in zip(values, ref):
-                diff = value.numpy() - baseline
-                errors.append(dict(max_abs=float(np.max(np.abs(diff))), mae=float(np.mean(np.abs(diff))),
-                                   rms=float(np.sqrt(np.mean(diff**2))),
-                                   relative_l2=float(np.linalg.norm(diff)/max(np.linalg.norm(baseline), 1e-12))))
-            report['differences'] = errors
+            truth = np.load(args.truth, mmap_mode='r', allow_pickle=False) if args.truth else None
+            if truth is not None and args.stems and len(truth) == len(native):
+                truth = truth[[native.index(name) for name in names]]
+            if truth is not None and truth.shape != ref.shape:
+                raise ValueError('Truth shape mismatch')
+            report['differences'] = [compare(value.numpy(), ref[i], truth[i] if truth is not None else None)
+                                     for i, value in enumerate(values)]
         else:
             with args.reference.open('xb') as handle:
                 np.save(handle, np.stack([v.numpy() for v in values]), allow_pickle=False)

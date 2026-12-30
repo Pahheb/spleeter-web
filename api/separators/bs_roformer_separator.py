@@ -12,7 +12,9 @@ from omegaconf import OmegaConf
 from spleeter.audio.adapter import AudioAdapter
 from tqdm import tqdm
 
+from api import native_cache
 from api.models import OutputFormat
+from api.performance import Inference, positive
 from api.util import output_format_to_ext, is_output_format_lossy
 from .bs_roformer import BSRoformer
 
@@ -120,6 +122,13 @@ class BSRoformerSeparator:
         self.config_path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
         
         self.device = 'cpu' if cpu_separation else 'cuda'
+        self.performance = Inference.read('BS_ROFORMER')
+        self.compile = os.getenv('BS_ROFORMER_COMPILE') or 'off'
+        if self.compile not in ('off', 'transformer'):
+            raise ValueError('BS_ROFORMER_COMPILE must be off or transformer')
+        if self.compile != 'off' and not (self.device == 'cuda' and torch.version.hip
+                                           and self.performance == Inference()):
+            raise ValueError('Worker transformer compilation requires the reference FP32 ROCm policy')
         self.sample_rate = 44100
         self.batch_size = batch_size
         self.overlap = overlap
@@ -133,8 +142,8 @@ class BSRoformerSeparator:
         # Config will be loaded lazily in get_model after download
         self.config = None
         
-    def get_model(self):
-        """Load BS-RoFormer model from checkpoint."""
+    def _prepare(self):
+        """Resolve checkpoint paths and config without constructing the network."""
         # Download model if not present
         if self.model_path == DEFAULT_MODEL_PATH and not self.model_path.exists():
             old = DEFAULT_MODEL_DIR / 'BS-Rofo-SW-Fixed.ckpt'
@@ -147,7 +156,12 @@ class BSRoformerSeparator:
         # Load config if not already loaded
         if self.config is None:
             self.config = load_config(self.config_path)
+            if os.getenv('BS_ROFORMER_BATCH_SIZE'):
+                self.config.inference.batch_size = positive('BS_ROFORMER_BATCH_SIZE', 1)
         
+    def get_model(self):
+        """Load BS-RoFormer model from checkpoint."""
+        self._prepare()
         # Convert config to dict and handle tuple conversion
         model_config = OmegaConf.to_container(self.config.model, resolve=True)
         
@@ -166,10 +180,18 @@ class BSRoformerSeparator:
         checkpoint = torch.load(self.model_path, map_location='cpu', weights_only=True)
         model.load_state_dict(checkpoint)
         model.to(self.device).eval()
+        if self.performance.rotary == 'complex':
+            from .bs_roformer.bs_roformer import Attention
+            for module in model.modules():
+                if isinstance(module, Attention):
+                    module.complex_rotary = True
+        if self.compile != 'off':
+            from api.compilation import prepare
+            model.compile_report = prepare(model, self.compile)
         
         return model
     
-    def demix(self, mix: np.ndarray, model) -> Dict[str, np.ndarray]:
+    def demix(self, mix: np.ndarray, model, names=None) -> Dict[str, np.ndarray]:
         """
         Separate audio mixture into stems using BS-RoFormer.
         
@@ -223,7 +245,12 @@ class BSRoformerSeparator:
         window_middle[-fade_size:] *= fadeout
         
         # Number of stems
-        S = len(self.config.training.instruments)
+        native = list(self.config.training.instruments)
+        instruments = native if names is None else list(names)
+        S = len(instruments)
+        if S == 0 or len(set(instruments)) != S:
+            raise ValueError('Expected distinct BS-RoFormer sources')
+        indices = [native.index(name) for name in instruments] if instruments != native else None
         
         # Calculate total number of segments for progress bar
         total_segments = 0
@@ -232,7 +259,7 @@ class BSRoformerSeparator:
             total_segments += 1
             pos += step
         
-        with torch.inference_mode():
+        with torch.inference_mode(), self.performance.kernels(device):
             req_shape = (S,) + tuple(mix_tensor.shape)
             result = torch.zeros(req_shape, dtype=torch.float32, device=accumulator)
             counter = torch.zeros(mix_tensor.shape[1], dtype=torch.float32, device=accumulator)
@@ -257,7 +284,10 @@ class BSRoformerSeparator:
                     # Process in batches
                     if len(batch_data) >= batch_size or (i >= mix_tensor.shape[1]):
                         arr = torch.stack(batch_data, dim=0)
-                        x = model(arr).float().to(accumulator)
+                        with self.performance.autocast(device):
+                            prediction = model(arr) if indices is None else model(arr, stem_indices=indices)
+                        x = prediction.float().to(accumulator)
+                        del prediction
                         
                         for j in range(len(batch_locations)):
                             start, l = batch_locations[j]
@@ -285,84 +315,57 @@ class BSRoformerSeparator:
             if length_init > 2 * (C - step) and (C - step > 0):
                 estimated_sources = estimated_sources[..., (C - step):-(C - step)]
         
+        if self.compile != 'off':
+            from api.compilation import summarize
+            summarize(model.compile_report)
+            print('Compiled BS-RoFormer', model.compile_report)
+
         # Convert to dict mapping stem names to numpy arrays
         sources = {}
-        instruments = self.config.training.instruments
         for idx, name in enumerate(instruments):
             sources[name] = estimated_sources[idx].cpu().numpy()
         
         return sources
     
-    def _combine_stems_for_4_output(self, sources: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
-        """
-        Combine 6-stem output to 4-stem output by merging guitar and piano into other.
-        
-        :param sources: Dictionary with 6 stems (bass, drums, other, vocals, guitar, piano)
-        :return: Dictionary with 4 stems (bass, drums, other, vocals)
-        """
-        result = {
-            'vocals': sources['vocals'],
-            'drums': sources['drums'],
-            'bass': sources['bass'],
-            # Combine other + guitar + piano into "other"
-            'other': sources['other'] + sources['guitar'] + sources['piano']
-        }
-        return result
-    
-    def _combine_stems_for_5_output_guitar(self, sources: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
-        """
-        Combine 6-stem output to 5-stem output with guitar as separate stem (piano merged into other).
-        
-        :param sources: Dictionary with 6 stems (bass, drums, other, vocals, guitar, piano)
-        :return: Dictionary with 5 stems (bass, drums, other, vocals, guitar)
-        """
-        result = {
-            'vocals': sources['vocals'],
-            'drums': sources['drums'],
-            'bass': sources['bass'],
-            'guitar': sources['guitar'],
-            # Combine other + piano into "other"
-            'other': sources['other'] + sources['piano']
-        }
-        return result
-    
-    def _combine_stems_for_5_output_piano(self, sources: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
-        """
-        Combine 6-stem output to 5-stem output with piano as separate stem (guitar merged into other).
-        
-        :param sources: Dictionary with 6 stems (bass, drums, other, vocals, guitar, piano)
-        :return: Dictionary with 5 stems (bass, drums, other, vocals, piano)
-        """
-        result = {
-            'vocals': sources['vocals'],
-            'drums': sources['drums'],
-            'bass': sources['bass'],
-            'piano': sources['piano'],
-            # Combine other + guitar into "other"
-            'other': sources['other'] + sources['guitar']
-        }
-        return result
-    
-    def _get_output_stems(self, sources: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
-        """
-        Get output stems based on stem_mode.
-        
-        :param sources: Dictionary with 6 stems from model
-        :return: Dictionary with combined stems based on stem_mode
-        """
-        if self.stem_mode == self.STEM_MODE_4:
-            return self._combine_stems_for_4_output(sources)
-        elif self.stem_mode == self.STEM_MODE_5_GUITAR:
-            return self._combine_stems_for_5_output_guitar(sources)
-        elif self.stem_mode == self.STEM_MODE_5_PIANO:
-            return self._combine_stems_for_5_output_piano(sources)
-        elif self.stem_mode == self.STEM_MODE_6:
-            # Return all 6 stems without combining
-            return sources
-        else:
-            # Default to 4-stem
-            return self._combine_stems_for_4_output(sources)
-    
+    def _groups(self):
+        """Use the same native grouping for mask selection and final summation."""
+        if self.stem_mode == self.STEM_MODE_6:
+            return {key: (key,) for key in self.STEM_NAMES}
+        keys = ['vocals', 'drums', 'bass']
+        if self.stem_mode == self.STEM_MODE_5_GUITAR:
+            keys.append('guitar')
+        if self.stem_mode == self.STEM_MODE_5_PIANO:
+            keys.append('piano')
+        groups = {name: (name,) for name in keys}
+        groups['other'] = tuple(name for name in self.STEM_NAMES if name not in groups)
+        return groups
+
+    def _get_output_stems(self, sources, parts=None):
+        output = {}
+        for key, group in self._groups().items():
+            if parts is None or parts.get(key):
+                result = sources[group[0]]
+                for name in group[1:]:
+                    result = result + sources[name]
+                output[key] = result
+        return output
+
+    def _sources(self, input_path, names=None):
+        waveform, _ = self.audio_adapter.load(str(input_path), sample_rate=self.sample_rate)
+        mix = waveform.T
+        if not native_cache.enabled(self.performance):
+            return self.demix(mix, self.get_model(), names)
+        self._prepare()
+        folder = Path(__file__).parent / 'bs_roformer'
+        files = [__file__, folder / 'attend.py', folder / 'bs_roformer.py', self.model_path, self.config_path]
+        if self.compile != 'off':
+            files.append(Path(__file__).parent.parent / 'compilation.py')
+        config = dict(rate=self.sample_rate, policy=vars(self.performance), compilation=self.compile,
+                      batch=self.config.inference.batch_size,
+                      accumulation=os.getenv('BS_ROFORMER_ACCUMULATION_DEVICE'))
+        key = native_cache.identity(input_path, mix, self.device, 'bs_roformer', config, files)
+        return native_cache.cached(key, self.STEM_NAMES, mix.shape[-1], lambda: self.demix(mix, self.get_model()))
+
     def create_static_mix(self, parts: Dict[str, bool], input_path: str, output_path: Path):
         """
         Create a static mix by performing source separation and combining selected stems.
@@ -372,26 +375,15 @@ class BSRoformerSeparator:
         :param output_path: Path to output file
         """
         input_path = Path(input_path)
-        model = self.get_model()
-        
-        # Load audio
-        waveform, _ = self.audio_adapter.load(str(input_path), sample_rate=self.sample_rate)
-        
-        # Convert to (channels, samples) format for model
-        # AudioAdapter returns (samples, channels)
-        mix = waveform.T
-        
-        # Separate into 6 stems
-        sources_6 = self.demix(mix, model)
-        
-        # Get output stems based on stem_mode
-        output_sources = self._get_output_stems(sources_6)
-        
-        # Free GPU memory
-        del model
+        groups = self._groups()
+        selected = [name for key in parts if parts[key] and key in groups for name in groups[key]]
+        names = selected if os.getenv('SELECTIVE_DECODING', '1') == '1' else None
+        sources = self._sources(input_path, names)
+        output_sources = self._get_output_stems(sources, parts)
+
         if self.device == 'cuda':
             torch.cuda.empty_cache()
-        
+
         # Combine selected parts
         final_source = None
         for stem_name, include in parts.items():
@@ -418,22 +410,12 @@ class BSRoformerSeparator:
         input_path = Path(input_path)
         output_path = Path(output_path)
         
-        model = self.get_model()
-        
-        # Load audio
-        waveform, _ = self.audio_adapter.load(str(input_path), sample_rate=self.sample_rate)
-        
-        # Convert to (channels, samples) format for model
-        mix = waveform.T
-        
-        # Separate into 6 stems
-        sources_6 = self.demix(mix, model)
+        sources_6 = self._sources(input_path)
         
         # Get output stems based on stem_mode
         output_sources = self._get_output_stems(sources_6)
         
         # Free GPU memory
-        del model
         if self.device == 'cuda':
             torch.cuda.empty_cache()
         

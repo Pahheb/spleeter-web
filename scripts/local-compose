@@ -38,6 +38,9 @@ if [[ $backend == rocm ]]; then
     files+=(docker-compose.rocm.yml docker-compose.build.rocm.yml)
 fi
 files+=(docker-compose.prod.yml docker-compose.prod.selfhost.yml docker-compose.local-data.yml)
+if [[ ${SPL_PERFORMANCE:-0} == 1 ]]; then
+    files+=(docker-compose.performance.yml)
+fi
 args=(-p "$project")
 for file in "${files[@]}"; do args+=(-f "$file"); done
 exec docker compose "${args[@]}" "$@"

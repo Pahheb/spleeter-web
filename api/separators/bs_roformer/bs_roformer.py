@@ -50,7 +50,7 @@ class RMSNorm(Module):
         self.gamma = nn.Parameter(torch.ones(dim))
 
     def forward(self, x):
-        x = x.to(self.gamma.device)
+        x = x.to(self.gamma.device).float()
         return F.normalize(x, dim=-1) * self.scale * self.gamma
 
 
@@ -112,9 +112,14 @@ class Attention(Module):
 
         q, k, v = rearrange(self.to_qkv(x), 'b n (qkv h d) -> qkv b h n d', qkv=3, h=self.heads)
 
-        if exists(self.rotary_embed):
-            q = self.rotary_embed.rotate_queries_or_keys(q)
-            k = self.rotary_embed.rotate_queries_or_keys(k)
+        if exists(self.rotary_embed) and getattr(self, 'complex_rotary', False):
+            from ..rotary import rotate_bs
+            q, k = rotate_bs(self.rotary_embed, q, k)
+        elif exists(self.rotary_embed):
+            # Build positions in FP32. BF16 rounds adjacent indices above 256
+            # to the same value in the rotary embedding library.
+            q = self.rotary_embed.rotate_queries_or_keys(q.float()).to(q.dtype)
+            k = self.rotary_embed.rotate_queries_or_keys(k.float()).to(k.dtype)
 
         out = self.attend(q, k, v)
 
@@ -448,7 +453,8 @@ class BSRoformer(Module):
             self,
             raw_audio,
             target=None,
-            return_loss_breakdown=False
+            return_loss_breakdown=False,
+            stem_indices=None
     ):
         """
         einops
@@ -523,9 +529,11 @@ class BSRoformer(Module):
 
         x = self.final_norm(x)
 
-        num_stems = len(self.mask_estimators)
-
-        mask = torch.stack([fn(x) for fn in self.mask_estimators], dim=1)
+        if stem_indices is not None and (self.training or exists(target)):
+            raise ValueError('Selective mask estimation is inference-only')
+        indices = range(len(self.mask_estimators)) if stem_indices is None else stem_indices
+        num_stems = len(indices)
+        mask = torch.stack([self.mask_estimators[i](x) for i in indices], dim=1)
         mask = rearrange(mask, 'b n t (f c) -> b n f t c', c=2)
         
         if x_is_mps:
@@ -538,7 +546,7 @@ class BSRoformer(Module):
         # complex number multiplication
 
         stft_repr = torch.view_as_complex(stft_repr)
-        mask = torch.view_as_complex(mask)
+        mask = torch.view_as_complex(mask.float())
 
         stft_repr = stft_repr * mask
 
@@ -550,7 +558,7 @@ class BSRoformer(Module):
 
         recon_audio = rearrange(recon_audio, '(b n s) t -> b n s t', s=self.audio_channels, n=num_stems)
 
-        if num_stems == 1:
+        if num_stems == 1 and stem_indices is None:
             recon_audio = rearrange(recon_audio, 'b 1 s t -> b s t')
 
         # if a target is passed in, calculate loss for learning

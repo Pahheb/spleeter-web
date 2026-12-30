@@ -5,12 +5,14 @@ import os
 import subprocess
 import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import requests
 
+from api import native_cache
 from api.stems import NATIVE, groups
+from api.performance import Inference, positive
 from api.util import output_format_to_ext
 
 LOG = logging.getLogger(__name__)
@@ -105,9 +107,99 @@ def lowmem_model(model, device):
         raise RuntimeError('Rebuild the separation worker with DEFORMER_ZFTURBO=1.') from exc
     # Math SDPA on HIP materializes the attention matrix. Keep its row batch
     # small even when the checkpoint has many attention heads.
-    variant = DeFormerLowMem(model.cfg, slots_per_decode=1, attention_chunk_rows=4)
+    variant = DeFormerLowMem(model.cfg, slots_per_decode=positive('DEFORMER_SLOTS_PER_DECODE', 1),
+                             attention_chunk_rows=positive('DEFORMER_ATTENTION_ROWS', 4))
     variant.load_state_dict(model.state_dict(), strict=True, assign=True)
     return variant.to(device).eval()
+
+
+@contextmanager
+def selected_decoder(separator, names):
+    """Narrow only independent readouts, retaining all joint attention slots."""
+    if tuple(names) == NATIVE:
+        yield
+        return
+    import torch
+    from dataclasses import replace
+    ids = [NATIVE.index(name) for name in names]
+    if not ids or len(ids) != len(set(ids)):
+        raise ValueError('Expected distinct DeFormer sources')
+    net = separator.model
+    cfg, count = separator.cfg, net.n_slots
+    # The official overlap-add allocates according to separator.cfg. Keep
+    # net.cfg and the bottleneck's own slot count unchanged.
+    separator.cfg = replace(cfg, sources=list(names))
+    net.n_slots = len(ids)
+    try:
+        if hasattr(net, '_decode_slots'):
+            bound = '_decode_slots' in vars(net)
+            decode = net._decode_slots
+            net._decode_slots = lambda slots, levels, indices: decode(
+                slots, levels, [ids[i] for i in indices])
+            try:
+                yield
+            finally:
+                if bound:
+                    net._decode_slots = decode
+                else:
+                    del net._decode_slots
+        else:
+            readout = net.upsamplers[-1]
+            original = readout.slots
+            readout.slots = torch.nn.ModuleList([original[i] for i in ids])
+            try:
+                # Selection is downstream of every interacting slot and FiLM.
+                with net.bottleneck.register_forward_hook(lambda module, inputs, out: out[:, ids]):
+                    yield
+            finally:
+                readout.slots = original
+    finally:
+        separator.cfg, net.n_slots = cfg, count
+
+
+@contextmanager
+def chunk_bottleneck(net, rows, mlp_tokens, zfturbo):
+    """Split only independent sequences and position-wise MLP inputs."""
+    if not mlp_tokens and (not rows or zfturbo):
+        yield
+        return
+    import torch
+
+    def chunked(forward, size, flatten=False):
+        def run(x):
+            data = x.reshape(-1, x.shape[-1]) if flatten else x
+            if data.size(0) <= size:
+                return forward(x)
+            return torch.cat([forward(piece) for piece in data.split(size)], dim=0).reshape_as(x)
+        return run
+
+    # ZFTurbo ties its MLP chunk to the number of attention rows. To vary
+    # these independently, use Meta's identical joint stack with local slices.
+    saved = []
+    previous_bottleneck = vars(net).get('_bottleneck')
+    try:
+        if zfturbo:
+            rows = net.attention_chunk_rows
+            net._bottleneck = lambda x: net.bottleneck(x)
+        for block in net.bottleneck.blocks:
+            layers = ((block.time_attn, rows, False), (block.freq_attn, rows, False),
+                      (block.mlp, mlp_tokens, True))
+            for layer, size, flatten in layers:
+                if size:
+                    saved.append((layer, vars(layer).get('forward')))
+                    layer.forward = chunked(layer.forward, size, flatten)
+        yield
+    finally:
+        for layer, previous in saved:
+            if previous is None:
+                del layer.forward
+            else:
+                layer.forward = previous
+        if zfturbo:
+            if previous_bottleneck is None:
+                del net._bottleneck
+            else:
+                net._bottleneck = previous_bottleneck
 
 
 class DeformerSeparator:
@@ -115,12 +207,13 @@ class DeformerSeparator:
         self.args = args
         self.device = device
         self.bitrate = bitrate
-        self.batch = int(os.getenv('DEFORMER_BATCH_SIZE', '1'))
-        if self.batch < 1:
-            raise ValueError('DEFORMER_BATCH_SIZE must be positive')
+        self.performance = Inference.read('DEFORMER')
+        self.batch = positive('DEFORMER_BATCH_SIZE', 1)
         self.zfturbo = args.get('lowmem', False)
         if self.zfturbo:
-            self.batch = 1
+            self.batch = positive('DEFORMER_LOWMEM_BATCH_SIZE', 1)
+        self.rows = positive('DEFORMER_ATTENTION_ROWS', 4) if os.getenv('DEFORMER_ATTENTION_ROWS') else None
+        self.mlp_tokens = positive('DEFORMER_MLP_ROWS', 1) if os.getenv('DEFORMER_MLP_ROWS') else None
         self.low = os.getenv('DEFORMER_LOW_MEMORY', 'auto')
         if self.low not in ('auto', '0', '1'):
             raise ValueError('DEFORMER_LOW_MEMORY must be auto, 0 or 1')
@@ -139,29 +232,32 @@ class DeformerSeparator:
         # CUDA. Override only this job's instance, never global autocast state.
         if not callable(getattr(model, '_body_autocast', None)):
             raise RuntimeError('Unrecognized DeFormer precision API. Check the package revision.')
-        model._body_autocast = lambda x: nullcontext()
+        # For GPU BF16 keep the original upstream body context intact.
+        if self.performance.precision != 'bf16' or self.device == 'cpu':
+            model._body_autocast = lambda x: self.performance.autocast(x.device.type)
+        if self.performance.rotary == 'complex':
+            from .rotary import configure_deformer
+            configure_deformer(model)
         # Bound independent activation rows, never trim the four-second context.
         default = 2 ** 22 if self.device == 'cuda' and torch.version.hip else MAX_ELEMENTS
         self.slice_elements = int(os.getenv('DEFORMER_SLICE_ELEMENTS') or default)
         if self.slice_elements < 1:
             raise ValueError('DEFORMER_SLICE_ELEMENTS must be positive')
         strategy = 'ZFTurbo DeFormerLowMem' if self.zfturbo else 'Meta'
-        LOG.warning('DeFormer %s, %s FP32 batch=%d overlap=%s slice_elements=%s', self.args['checkpoint'],
-                    strategy, self.batch, self.args['overlap'],
+        LOG.warning('DeFormer %s, %s %s batch=%d overlap=%s slice_elements=%s', self.args['checkpoint'],
+                    strategy, self.performance.precision, self.batch, self.args['overlap'],
                     self.slice_elements if self.low != '0' and not self.zfturbo else 'off')
         return Separator(model, batch_size=self.batch, overlap=self.args['overlap'])
 
-    def infer(self, model, wave, rate):
+    def infer(self, model, wave, rate, names=NATIVE):
         import torch
         from deformer.low_memory import low_memory
-        from torch.nn.attention import SDPBackend, sdpa_kernel
         sliced = self.low != '0' and not self.zfturbo
         slices = low_memory(model.model, self.slice_elements) if sliced else nullcontext()
-        math = self.device == 'cuda' and torch.version.hip
-        attention = sdpa_kernel(SDPBackend.MATH) if math else nullcontext()
-        with torch.inference_mode(), slices, attention:
-            output = model.separate(wave, rate)
-        if set(output) != set(NATIVE) or any(t.shape != (2, wave.size(-1)) for t in output.values()):
+        with torch.inference_mode(), selected_decoder(model, names), slices, self.performance.kernels(self.device):
+            with chunk_bottleneck(model.model, self.rows, self.mlp_tokens, self.zfturbo):
+                output = model.separate(wave, rate)
+        if set(output) != set(names) or any(t.shape != (2, wave.size(-1)) for t in output.values()):
             raise ValueError('Unexpected number of DeFormer channels or frames')
         return output
 
@@ -169,12 +265,31 @@ class DeformerSeparator:
         from deformer import write_audio
         import torch
         wave, rate = decode(source)
-        sources = self.infer(self.load(), wave, rate)
         mapping = groups(self.args['mode'])
         ext = output_format_to_ext(self.bitrate)
         if parts is not None:
             names = tuple(name for part in mapping if parts[part] for name in mapping[part])
             mapping = {'mix': names}
+        required = tuple(name for group in mapping.values() for name in group)
+        selected = required if parts is not None and os.getenv('SELECTIVE_DECODING', '1') == '1' else NATIVE
+        if native_cache.enabled(self.performance):
+            from deformer import inference
+            from deformer.model import deformer
+            package = Path(deformer.__file__).parent
+            files = [__file__, inference.__file__, *sorted(package.glob('*.py')),
+                     package.parent / 'low_memory.py', checkpoint(self.args['checkpoint'])]
+            if self.zfturbo:
+                from deformer_zfturbo import lowmem
+                files.append(lowmem.__file__)
+            config = dict(checkpoint=self.args['checkpoint'], rate=rate, overlap=self.args['overlap'],
+                          batch=self.batch, low=self.low, zfturbo=self.zfturbo, policy=vars(self.performance),
+                          settings={key: os.getenv(key) for key in ('DEFORMER_SLICE_ELEMENTS',
+                                    'DEFORMER_SLOTS_PER_DECODE', 'DEFORMER_ATTENTION_ROWS', 'DEFORMER_MLP_ROWS')})
+            key = native_cache.identity(source, wave, self.device, 'deformer', config, files)
+            values = native_cache.cached(key, NATIVE, wave.size(-1), lambda: self.infer(self.load(), wave, rate))
+            sources = {name: torch.as_tensor(value) for name, value in values.items()}
+        else:
+            sources = self.infer(self.load(), wave, rate, selected)
         # One gain for the whole export, only when a bounded codec would clip.
         peak = 0.0
         for names in mapping.values():
