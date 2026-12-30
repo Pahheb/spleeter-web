@@ -79,6 +79,50 @@ class CheckpointTests(TransactionTestCase):
                 self.store.commit(self.result, self.weights, 2)
         self.assertEqual(self.restore(), 1)
 
+    def test_only_latest_batch_missing(self):
+        self.store.commit(self.result + 100, self.weights + 100, 2)
+        (self.store.folder / self.job.batches.last().prefix).unlink()
+        rq.recover(self.worker, {})
+        cp.recover_files()
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.committed, 1)
+        self.assertFalse(self.job.restart_required)
+        self.assertTrue(RenderQueue.objects.get().paused)
+        rq.global_action('resume', str(RenderQueue.objects.get().generation))
+        job = rq.claim(self.worker, *rq.reserve(self.worker, 1))
+        self.store = cp.Checkpoint(job.attempt)
+        self.assertEqual(self.restore(), 1)
+        self.assertTrue(self.norm[:8].equal(self.weights[:8]))
+        self.store.commit(self.result, self.weights, 2)
+        self.assertEqual(self.job.batches.count(), 2)
+
+    def test_incompatible_format_and_identity(self):
+        self.store.identity['files'] = ['different_weights']
+        with self.assertRaises(rq.Incompatible):
+            self.restore()
+        self.store.job.execution = {}
+        with self.assertRaises(rq.Incompatible):
+            self.restore()
+        self.store = cp.Checkpoint(self.job.attempt)
+        self.restore()
+        self.store.commit(self.result, self.weights, 2)
+        self.job.refresh_from_db()
+        self.job.execution['version'] += 1
+        self.job.save()
+        rq.recover(self.worker, {})
+        cp.recover_files()
+        self.job.refresh_from_db()
+        self.assertTrue(self.job.restart_required)
+        self.assertEqual(self.job.committed, 2)
+
+    def test_cancel_removes_checkpoint_after_commit(self):
+        self.assertTrue(self.store.folder.is_dir())
+        rq.control(self.job.id, 'cancel')
+        self.assertFalse(self.store.folder.exists())
+        self.assertFalse(self.job.batches.exists())
+        with self.assertRaises(rq.Interrupted):
+            self.store.boundary()
+
     def exercise(self, render, reference):
         job = self.job
         job.batches.all().delete()

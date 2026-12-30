@@ -94,9 +94,10 @@ def publish(job, mix, outputs, ext):
     for path in outputs.values():
         if not path.is_file() or not path.stat().st_size:
             raise RuntimeError(f'Missing or empty output: {path.name}')
-        subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries',
-                        'stream=codec_name', '-of', 'csv=p=0', str(path)], check=True,
-                       stdout=subprocess.PIPE)
+        codec = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'a:0',
+                                         '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', str(path)])
+        if not codec.strip():
+            raise RuntimeError(f'No audio stream in {path.name}')
     local = settings.DEFAULT_FILE_STORAGE == 'api.storage.FileSystemStorage'
     published = []
     try:
@@ -156,6 +157,8 @@ def create_mix(job):
     from .native_cache import digest
     mix = job.target
     spec = job.specification
+    if spec.get('version') != 1:
+        raise rq.Incompatible('Unsupported render configuration. Restore the matching worker version.')
     mix._render_job = job
     ext = output_format_to_ext(spec['bitrate'])
     available = stems.available(spec['separator'], spec['args'])
@@ -180,12 +183,20 @@ def create_mix(job):
 
 @app.task(ignore_result=True)
 def render(job_id, generation, token):
+    from contextlib import nullcontext
     from . import render_queue as rq, render_worker
+    from .models import RenderJob
     import uuid
     if not render_worker.session or render_worker.stopping.is_set():
         return
-    with render_worker.lock(str(uuid.UUID(token))) as acquired:
-        if not acquired:
+    # A track deletion can cascade through an active job before its child exits.
+    # Keep device exclusion for the entire process lifetime, even in that gap.
+    spec = RenderJob.objects.filter(id=job_id, dispatch=token).values_list('specification', flat=True).first()
+    if not spec:
+        return
+    device = render_worker.lock('device') if rq.uses_accelerator(spec['profile']) else nullcontext(True)
+    with device as ready, render_worker.lock(str(uuid.UUID(token))) as acquired:
+        if not ready or not acquired:
             return
         job = rq.claim(render_worker.session, job_id, generation, token)
         if job is None:

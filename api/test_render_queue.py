@@ -67,6 +67,38 @@ class QueueTests(TestCase):
         self.assertEqual(Job.objects.get(id=a.id).status, Job.CANCELLED)
         self.assertEqual(rq.reserve(self.worker, 1)[0], str(b.id))
 
+    def test_queued_only_waits_through_recovery_and_redelivery(self):
+        job = self.add()
+        stale = rq.reserve(self.worker, 1)
+        rq.recover(self.worker, rq.worker_profile(), validating=True)
+        with self.assertRaises(rq.Conflict):
+            self.resume()
+        rq.recover(self.worker, rq.worker_profile())
+        for _ in range(2):
+            state = self.client.get('/api/render-queue/').json()
+            self.assertTrue(state['recovered'] and state['paused'])
+            self.assertEqual(state['jobs'][0]['status'], Job.QUEUED)
+            self.assertIsNone(rq.claim(self.worker, *stale))
+            self.assertIsNone(rq.reserve(self.worker, 1))
+        self.resume()
+        fresh = rq.reserve(self.worker, 1)
+        self.assertIsNone(rq.claim(self.worker, *stale))
+        self.assertEqual(rq.claim(self.worker, *fresh).id, job.id)
+
+    def test_device_guard(self):
+        from . import tasks, render_worker
+        self.assertFalse(rq.uses_accelerator({'env': {'SEPARATION_DEVICE': 'cpu'}}))
+        rq.recover(self.worker, {'env': {'SEPARATION_DEVICE': 'auto'}})
+        self.add()
+        args = rq.reserve(self.worker, 1)
+        with patch.object(render_worker, 'session', self.worker), patch.object(tasks, 'create_mix') as run:
+            with render_worker.lock('device'):
+                tasks.render(*args)
+            run.assert_not_called()
+            tasks.render(*args)
+            tasks.render(*args)
+            run.assert_called_once()
+
     def test_empty_and_unsupported(self):
         self.assertFalse(RenderQueue.objects.get().paused)
         rq.global_action('pause', None)

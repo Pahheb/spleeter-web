@@ -38,6 +38,28 @@ class CacheTests(TestCase):
         self.assertEqual(self.compute.call_count, 4)
         self.assertEqual(data['a'][0, 0], 123)
 
+    @skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires worker libraries')
+    def test_quality_settings_never_alias_old_cache(self):
+        from .stems import NATIVE
+        path = self.cache.root / 'input'
+        path.write_bytes(b'input')
+        defaults = dict(algorithm=1, length=176400, rate=44100, overlap=.3,
+                        native=list(NATIVE), blend='hann-periodic-0.01')
+
+        def keys(**changes):
+            return identity(path, self.outputs['a'], 'cpu', 'deformer',
+                            dict(policy=vars(Inference()), overlap=.3), [path],
+                            geometry=dict(defaults, **changes))
+
+        current, previous = keys()
+        self.assertTrue(previous)
+        self.cache.get(previous, self.names, 30, self.compute)
+        self.cache.get(current, self.names, 30, self.compute, legacy=previous)
+        self.compute.assert_called_once()
+        for modified, alias in [keys(overlap=.2), keys(length=9), keys(passes=2), keys(blend='linear')]:
+            self.assertNotEqual(current, modified)
+            self.assertIsNone(alias)
+
     def test_corruption_and_size_limit(self):
         self.get()
         [path] = self.cache._entries()

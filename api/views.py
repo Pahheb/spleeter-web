@@ -295,6 +295,9 @@ class MixCreateView(generics.ListCreateAPIView):
         try:
             digest = rq.fingerprint(serializer.validated_data['source_track'].source_file.file)
             with rq.locked() as queue:
+                if not queue.profile:
+                    return JsonResponse({'status': 'error', 'errors': [
+                        'Waiting for initial worker configuration. Please retry shortly.']}, status=503)
                 # Repeat duplicate validation under the same write lock as insertion.
                 serializer = self.get_serializer(data=request.data)
                 serializer.is_valid(raise_exception=True)

@@ -59,7 +59,18 @@ def identity(source, wave, device, model, options, files, *, geometry=None, evid
     # YAML checksum. Read old entries only for that same algorithm and inputs.
     old = {'deformer': '8fbc3ba41ab94ea88246deae37dd00b17788bb6c1d720986f356ccb40c882177',
            'bs_roformer': 'de28a4fd907982a9ed935d89cba23802e377bff55cd03dcbf8b4ccffb6aed735'}
-    legacy = key(dict(data, files=[old[model], *data['files'][1:]])) if geometry.get('algorithm') == 1 else None
+    # Only bridge the geometry produced by the 0015 code. A new parameter
+    # (shifts, pass count, a new fade, etc.) must also prevent the fallback.
+    from .stems import NATIVE
+    original = {
+        'deformer': dict(algorithm=1, length=176400, rate=44100, blend='hann-periodic-0.01',
+                         overlap=options.get('overlap'), native=list(NATIVE)),
+        'bs_roformer': dict(algorithm=1, length=563200, overlap=2, fade=56320, blend='linear',
+                            native=['bass', 'drums', 'other', 'vocals', 'guitar', 'piano']),
+    }
+    legacy = None
+    if geometry == original.get(model):
+        legacy = key(dict(data, files=[old[model], *data['files'][1:]]))
     data['geometry'] = geometry
     if evidence is not None:
         evidence.update(json.loads(json.dumps(data)))

@@ -36,3 +36,5 @@ certbot
 **/*.pt
 **/*.ckpt
 **/*.th
+**/render-checkpoints
+**/*.f32

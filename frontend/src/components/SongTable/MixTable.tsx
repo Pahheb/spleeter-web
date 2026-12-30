@@ -175,9 +175,13 @@ const actionFormatter: ColumnFormatter<MixItem> = (cell, row, rowIndex, formatEx
 
     return (
       <div className="d-flex align-items-center justify-content-end">
-        <Button variant="success" disabled={!url} href={url} target="_blank">
-          <Download />
-        </Button>
+        {job?.status === 'Failed' ? (
+          <RenderControls job={job} />
+        ) : (
+          <Button variant="success" disabled={!url} href={url} target="_blank">
+            <Download />
+          </Button>
+        )}
         <DeleteStaticMixButton onClick={onDeleteStaticMixClick} mix={mix} />
       </div>
     );
@@ -185,6 +189,7 @@ const actionFormatter: ColumnFormatter<MixItem> = (cell, row, rowIndex, formatEx
     const mix = row.mix as DynamicMix;
     return (
       <div className="d-flex align-items-center justify-content-end">
+        {job?.status === 'Failed' && <RenderControls job={job} />}
         {mix.status === 'Done' && (
           <Button variant="success" href={'/api/mix/dynamic/' + mix.id + '/stems.zip'} title="Download all stems">
             ZIP

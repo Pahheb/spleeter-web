@@ -1,5 +1,6 @@
 """Incremental, immutable overlap-add data with a transactional SQLite manifest."""
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -32,7 +33,7 @@ def checked(folder, name, frames, planes):
     return path
 
 
-def regions(job):
+def regions(job, *, previous=None):
     """Return each immutable prefix and only the newest tail, in sample order."""
     plan = job.execution
     if plan.get('version') != VERSION:
@@ -41,7 +42,13 @@ def regions(job):
     starts = plan['starts']
     if job.total != len(starts) or not 0 <= job.committed <= job.total:
         raise rq.Incompatible('Inconsistent checkpoint window count.')
-    for row in job.batches.all():
+    committed = job.committed if previous is None else previous
+    rows = job.batches.all()
+    if previous is not None:
+        rows = rows.filter(next_window__lte=committed)
+    for row in rows:
+        if count >= committed:
+            raise rq.Incompatible('Unexpected checkpoint record.')
         count = min(count + plan['batch'], job.total)
         frontier = starts[count] if count < job.total else plan['frames']
         end = min(starts[count - 1] + plan['length'], plan['frames'])
@@ -49,25 +56,47 @@ def regions(job):
             raise rq.Incompatible('Inconsistent checkpoint boundaries.')
         yield row.prefix, position, frontier
         position = frontier
-        if count == job.committed and end > frontier:
+        if count == committed and end > frontier:
             yield row.tail, position, end
-    if count != job.committed:
+    if count != committed:
         raise rq.Incompatible('Missing committed batch record.')
 
 
-def validate(job):
+def validate(job, *, previous=None):
     folder = rq.root() / str(job.storage)
     planes = len(job.execution['names']) * job.execution['channels'] + 1
-    for name, start, end in regions(job):
+    for name, start, end in regions(job, previous=previous):
         checked(folder, name, end - start, planes)
+
+
+def recover_progress(job):
+    try:
+        validate(job)
+    except rq.Incompatible:
+        # A committed file may have been lost independently of SQLite. The prior
+        # tail can only replace the latest batch, never an older damaged prefix.
+        plan = job.execution
+        if plan.get('version') != VERSION or not 0 < job.committed <= job.total:
+            raise
+        previous = ((job.committed - 1) // plan['batch']) * plan['batch']
+        if not previous:
+            raise
+        validate(job, previous=previous)
+        with rq.locked():
+            changed = Job.objects.filter(pk=job.pk, storage=job.storage, committed=job.committed,
+                                         status__in=(Job.PAUSED, Job.QUEUED)).update(
+                committed=previous, updated=timezone.now(),
+                error='Latest batch damaged. Recovered the previous verified checkpoint.')
+            if changed:
+                job.batches.filter(next_window__gt=previous).delete()
 
 
 def recover_files():
     """Only invoked by the exclusive scheduler before starting dispatch."""
     for job in Job.objects.filter(status__in=Job.UNFINISHED, committed__gt=0):
         try:
-            validate(job)
-        except (rq.Incompatible, KeyError, TypeError, IndexError, ValueError, OSError) as exc:
+            recover_progress(job)
+        except (rq.Incompatible, KeyError, TypeError, IndexError, ValueError, ArithmeticError, OSError) as exc:
             Job.objects.filter(pk=job.pk, storage=job.storage, status__in=Job.UNFINISHED).update(
                 status=Job.PAUSED, restart_required=True, error=f'Invalid checkpoint: {exc}'[:600])
     for folder in rq.root().iterdir():
@@ -98,6 +127,14 @@ class Checkpoint:
 
     def verify(self):
         self.boundary()
+        spec = self.job.specification
+        self.identity['render'] = {k: spec[k] for k in ('kind', 'separator', 'args', 'parts', 'precision', 'bitrate')}
+        if spec.get('source') and self.identity.get('source', spec['source']) != spec['source']:
+            raise rq.Incompatible('Source audio changed. Restore it or explicitly restart.')
+        if self.job.committed and not self.job.execution:
+            raise rq.Incompatible('Missing checkpoint metadata. Restore it or explicitly restart.')
+        if self.job.execution and self.job.execution.get('version') != VERSION:
+            raise rq.Incompatible('Unsupported checkpoint format.')
         if self.job.execution and self.job.execution.get('identity') != self.identity:
             raise rq.Incompatible('Source, weights or execution settings changed. Restore them or restart.')
 
@@ -107,10 +144,12 @@ class Checkpoint:
 
     def begin(self, result, counter, **plan):
         """Restore without replaying weighted additions or changing their rounding."""
-        self.boundary()
+        self.verify()
         job = self.job
         plan.update(version=VERSION, frames=result.shape[-1], channels=result.shape[-2],
                     identity=self.identity)
+        # Freeze the same values the JSON manifest will return in a fresh process.
+        plan = json.loads(json.dumps(plan, allow_nan=False))
         self.plan = plan
         self.planes = len(plan['names']) * plan['channels'] + 1
         if job.execution and job.execution != plan:

@@ -98,7 +98,7 @@ class Coordinator(bootsteps.StartStopStep):
 
     def start(self, worker):
         from . import render_queue as rq
-        from .models import RenderJob as Job
+        from .models import RenderJob as Job, RenderQueue
         self.owner = lock('coordinator')
         if not self.owner.__enter__():
             raise RuntimeError('Another slow worker owns this render queue')
@@ -113,13 +113,12 @@ class Coordinator(bootsteps.StartStopStep):
         profile = rq.worker_profile()
         # Guard the entire device, including auto placement. Pure CPU deployments
         # can retain their configured parallelism.
-        devices = [v for k, v in profile['env'].items() if k.endswith('_DEVICE')
-                   and k != 'BS_ROFORMER_ACCUMULATION_DEVICE' and v]
-        capacity = worker.concurrency if all(d == 'cpu' for d in devices) else 1
+        capacity = 1 if rq.uses_accelerator(profile) else worker.concurrency
         profile['capacity'] = capacity
-        rq.recover(session, profile)
+        rq.recover(session, profile, validating=True)
         from .checkpoints import recover_files
         recover_files()
+        RenderQueue.objects.filter(pk=1, worker=session).update(heartbeat=timezone.now())
         connections.close_all()
         self.thread = threading.Thread(target=coordinate, args=(capacity,), daemon=True)
         self.thread.start()

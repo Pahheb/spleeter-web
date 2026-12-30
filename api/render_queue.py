@@ -70,6 +70,12 @@ def worker_profile():
     return dict(env=env, cache=bool(os.getenv('NATIVE_CACHE_DIR')))
 
 
+def uses_accelerator(profile):
+    # Auto may select an accelerator, even if a previous attempt ran on CPU.
+    return any(value and value != 'cpu' for key, value in profile.get('env', {}).items()
+               if key.endswith('_DEVICE') and key != 'BS_ROFORMER_ACCUMULATION_DEVICE')
+
+
 @contextlib.contextmanager
 def locked():
     # The first statement must be a write. SQLite has no SELECT FOR UPDATE.
@@ -106,10 +112,11 @@ def suspend(q, reason):
                                                   updated=timezone.now())
 
 
-def recover(worker, profile):
+def recover(worker, profile, *, validating=False):
     """Called under exclusive worker ownership, before any message can be consumed."""
     with locked() as q:
-        q.worker, q.profile, q.heartbeat = worker, profile, timezone.now()
+        q.worker, q.profile = worker, profile
+        q.heartbeat = None if validating else timezone.now()
         q.recovered = False
         Job.objects.filter(status=Job.CANCELLED).update(attempt=None)
         suspend(q, 'interrupted')
@@ -137,6 +144,8 @@ def global_action(action, generation):
             return
         if str(q.generation) != generation:
             raise Conflict('Queue changed. Refresh before resuming.')
+        if not q.heartbeat or q.heartbeat < timezone.now() - timedelta(seconds=20):
+            raise Conflict('Waiting for the render worker to finish recovery.')
         if Job.objects.filter(status__in=Job.ACTIVE).exists():
             raise Conflict('Waiting for active renders to pause.')
         q.paused = q.recovered = q.suspended = False
@@ -192,7 +201,7 @@ def control(job_id, action, digest=None):
 def reserve(worker, capacity):
     """At most one unclaimed head. Retry dispatch after loss, using the same token."""
     with locked() as q:
-        if q.paused or worker != q.worker or Job.objects.filter(attempt__isnull=False).count() >= capacity:
+        if not q.heartbeat or q.paused or worker != q.worker or Job.objects.filter(attempt__isnull=False).count() >= capacity:
             return
         job = Job.objects.filter(status=Job.QUEUED).first()
         if job is None:
@@ -207,7 +216,7 @@ def reserve(worker, capacity):
 
 def claim(worker, job_id, generation, token):
     with locked() as q:
-        if not worker or worker != q.worker or q.paused or str(q.generation) != generation:
+        if not worker or worker != q.worker or not q.heartbeat or q.paused or str(q.generation) != generation:
             return
         # A previously paused earlier job can become eligible between reservation and delivery.
         if Job.objects.exclude(attempt=None).count() >= q.profile.get('capacity', 1):
@@ -216,6 +225,7 @@ def claim(worker, job_id, generation, token):
         if not job or str(job.id) != job_id or not job.dispatch or str(job.dispatch) != token:
             return
         job.status, job.attempt, job.dispatch = Job.RUNNING, job.dispatch, None
+        job.error = ''
         job.started = job.started or timezone.now()
         job.save()
         projection(job, TaskStatus.IN_PROGRESS, celery_id=job.attempt)

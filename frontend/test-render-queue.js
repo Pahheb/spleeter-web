@@ -23,6 +23,13 @@ queue.state = { queue: { recovered: true, paused: true, jobs: [job], history: []
 const recovery = renderToStaticMarkup(queue.render());
 assert.match(recovery, /Previous queue recovered/);
 assert.match(recovery, /Resume Queue/);
+assert.match(recovery, /disabled/);
+assert.match(recovery, /Waiting for the render worker/);
+const restart = renderToStaticMarkup(React.createElement(RenderControls, {
+  job: { ...job, restart_required: true, reason: 'legacy', actions: ['restart', 'cancel'] },
+}));
+assert.match(restart, /Restart from beginning/);
+assert.doesNotMatch(restart, /Resume/);
 global.window = { dispatchEvent() {} };
 global.fetch = async (path, options) => {
   assert.strictEqual(path, '/api/render-queue/resume/');

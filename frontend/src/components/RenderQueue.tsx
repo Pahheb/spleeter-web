@@ -47,6 +47,14 @@ interface ControlProps {
 export class RenderControls extends React.Component<ControlProps, { busy: boolean; message: string }> {
   state = { busy: false, message: '' };
 
+  componentDidUpdate(previous: ControlProps): void {
+    const { job } = this.props;
+    const changedStatus = job.status !== 'Queued' && previous.job.status !== job.status;
+    if (this.state.message && (previous.job.id !== job.id || changedStatus)) {
+      this.setState({ message: '' });
+    }
+  }
+
   act = async (action: RenderAction): Promise<void> => {
     const { job, onCancel } = this.props;
     if (action === 'cancel' && onCancel) {
@@ -202,7 +210,11 @@ export default class RenderQueue extends React.Component<Props, State> {
             {queue.paused ? 'Paused · ' : ''}
             {queue.jobs.length} unfinished
           </span>
-          <Button size="sm" variant="outline-primary" disabled={busy || pending} onClick={() => this.toggle(queue)}>
+          <Button
+            size="sm"
+            variant="outline-primary"
+            disabled={busy || pending || (queue.paused && !queue.online)}
+            onClick={() => this.toggle(queue)}>
             {queue.paused ? 'Resume Queue' : 'Pause Queue'}
           </Button>
         </div>

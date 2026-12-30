@@ -156,6 +156,36 @@ class MixTests(TestCase):
         self.submit('static', separator='bs_roformer_6s', separator_args={}, vocals=False, other=False,
                     drums=False, bass=False, piano=False, guitar=True)
 
+    def test_pause_during_encoding_and_publish(self):
+        result = self.submit('static', parts=['vocals'])
+        mix = StaticMix.objects.get(pk=result['id'])
+
+        def finish_encoding(obj, src, dest, parts):
+            write_audio(dest)
+            render_queue.control(mix.render.id, 'pause')
+
+        with patch.object(tasks, 'run_separation', side_effect=finish_encoding):
+            self.execute(result)
+        mix.refresh_from_db()
+        self.assertEqual(mix.render.status, 'Paused')
+        self.assertFalse(mix.file)
+        render_queue.control(mix.render.id, 'resume')
+        with patch.object(tasks, 'run_separation', side_effect=lambda mix, src, dest, parts: write_audio(dest)):
+            self.execute(result)
+        mix.refresh_from_db()
+        self.assertEqual(mix.render.status, 'Completed')
+        self.assertTrue(Path(mix.file.path).is_file())
+
+    def test_changed_source_blocks_inference(self):
+        result = self.submit('dynamic')
+        Path(self.track.source_file.file.path).write_bytes(b'different recording')
+        with patch.object(tasks, 'run_separation') as inference:
+            self.execute(result)
+        inference.assert_not_called()
+        job = DynamicMix.objects.get(pk=result['id']).render
+        self.assertTrue(job.restart_required)
+        self.assertIn('Source audio changed', job.error)
+
     def test_dynamic(self):
         result = self.submit('dynamic')
         def render(mix, source, output, parts):
