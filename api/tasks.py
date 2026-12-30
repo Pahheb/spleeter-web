@@ -84,70 +84,132 @@ def output_name(mix, part, ext):
     return subdir + (prefix.encode()[:budget].decode(errors='ignore').rstrip() or 'x') + suffix
 
 
-def create_mix(model, mix_id):
-    rows = model.objects.filter(pk=mix_id)
-    if not rows.filter(status=TaskStatus.QUEUED).update(status=TaskStatus.IN_PROGRESS):
-        return
-    published = {}
+def publish(job, mix, outputs, ext):
+    """Publish a complete validated set. Local folders move as one unit."""
+    from . import render_queue as rq
+    from .models import RenderJob as Job
+    import subprocess
+    from .native_cache import digest
+    names = {part: output_name(mix, part, ext) for part in outputs}
+    for path in outputs.values():
+        if not path.is_file() or not path.stat().st_size:
+            raise RuntimeError(f'Missing or empty output: {path.name}')
+        subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+                        'stream=codec_name', '-of', 'csv=p=0', str(path)], check=True,
+                       stdout=subprocess.PIPE)
+    local = settings.DEFAULT_FILE_STORAGE == 'api.storage.FileSystemStorage'
+    published = []
     try:
-        mix = rows.select_related('source_track__source_file').get()
-        dynamic = model is DynamicMix
-        ext = output_format_to_ext(mix.bitrate)
-        available = stems.available(mix.separator, mix.separator_args)
-        parts = None if dynamic else {key: key in mix.parts() for key in available}
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            source = mix.source_track.source_file.file
-            if settings.DEFAULT_FILE_STORAGE == 'api.storage.FileSystemStorage':
-                path = source.path
-            else:
-                path = directory / ('input' + Path(source.name).suffix)
-                with source.open('rb') as raw, path.open('wb') as copy:
-                    shutil.copyfileobj(raw, copy)
-            target = directory / 'outputs'
-            target.mkdir()
-            run_separation(mix, path, target if dynamic else target / f'mix.{ext}', parts)
-            outputs = {key: target / f'{key or "mix"}.{ext}' for key in (available if dynamic else [None])}
-            for key, file in outputs.items():
-                if not file.is_file() or file.stat().st_size == 0:
-                    raise RuntimeError(f'Missing or empty output: {file.name}')
-            for key, file in outputs.items():
-                name = output_name(mix, key, ext)
+        if local:
+            base = Path(settings.MEDIA_ROOT, settings.SEPARATE_DIR)
+            base.mkdir(parents=True, exist_ok=True)
+            dest = base / str(mix.pk)
+            stage = base / ('.render-' + str(job.storage))
+            stage.mkdir(mode=0o755, exist_ok=True)
+            for part, file in outputs.items():
+                target = stage / Path(names[part]).name
+                with file.open('rb') as src, target.open('wb') as dst:
+                    shutil.copyfileobj(src, dst)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+            rq.sync_directory(stage)
+            if dest.exists():
+                # Recovery after rename but before the DB commit.
+                if (set(p.name for p in dest.iterdir()) != set(p.name for p in stage.iterdir())
+                        or any(digest(p) != digest(dest / p.name) for p in stage.iterdir())):
+                    raise rq.Incompatible('Existing output differs. Inspect the mix files before retrying.')
+                shutil.rmtree(stage)
+        else:
+            for part, file in outputs.items():
                 with file.open('rb') as handle:
-                    published[key] = default_storage.save(name, File(handle), max_length=255)
+                    names[part] = default_storage.save(names[part], File(handle), max_length=255)
+                    published.append(names[part])
+        with rq.locked():
+            if not Job.objects.filter(pk=job.pk, attempt=job.attempt, status=Job.RUNNING).exists():
+                raise rq.Interrupted()
+            if local and not dest.exists():
+                stage.rename(dest)
+                rq.sync_directory(base)
             fields = {}
-            with transaction.atomic():
-                for key, name in published.items():
-                    if key is None:
-                        fields['file'] = name
-                    elif key in stems.LEGACY:
-                        fields[key + '_file'] = name
-                    else:
-                        DynamicMixStem.objects.create(mix=mix, name=key, file=name)
-                if not rows.filter(status=TaskStatus.IN_PROGRESS).update(
-                        **fields, status=TaskStatus.DONE, date_finished=timezone.now()):
-                    raise RuntimeError('Mix was cancelled')
-            published.clear()
-    except model.DoesNotExist:
-        return  # Cancelled during inference
-    except SoftTimeLimitExceeded:
-        rows.update(status=TaskStatus.ERROR, date_finished=timezone.now(), error='Separation interrupted')
-    except Exception as error:
-        traceback.print_exc()
-        rows.update(status=TaskStatus.ERROR, date_finished=timezone.now(), error=str(error)[:600])
+            for key, name in names.items():
+                if key is None:
+                    fields['file'] = name
+                elif key in stems.LEGACY:
+                    fields[key + '_file'] = name
+                else:
+                    DynamicMixStem.objects.create(mix=mix, name=key, file=name)
+            now = timezone.now()
+            type(mix).objects.filter(pk=mix.pk).update(**fields, status=TaskStatus.DONE, date_finished=now)
+            Job.objects.filter(pk=job.pk).update(status=Job.DONE, attempt=None, updated=now, finished=now)
+            job.batches.all().delete()
+        published.clear()
+        rq.discard(job.storage)
     finally:
-        for name in published.values():
+        for name in published:
             default_storage.delete(name)
+        if local and 'stage' in locals():
+            shutil.rmtree(stage, ignore_errors=True)
 
 
-@app.task()
+def create_mix(job):
+    from . import render_queue as rq
+    from .native_cache import digest
+    mix = job.target
+    spec = job.specification
+    mix._render_job = job
+    ext = output_format_to_ext(spec['bitrate'])
+    available = stems.available(spec['separator'], spec['args'])
+    parts = None if job.dynamic_id else {key: key in spec['parts'] for key in available}
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        source = mix.source_track.source_file.file
+        if settings.DEFAULT_FILE_STORAGE == 'api.storage.FileSystemStorage':
+            path = source.path
+        else:
+            path = directory / ('input' + Path(source.name).suffix)
+            with source.open('rb') as raw, path.open('wb') as copy:
+                shutil.copyfileobj(raw, copy)
+        if spec.get('source') and digest(path) != spec['source']:
+            raise rq.Incompatible('Source audio changed. Restore it or explicitly restart.')
+        target = directory / 'outputs'
+        target.mkdir()
+        run_separation(mix, path, target if job.dynamic_id else target / f'mix.{ext}', parts)
+        outputs = {key: target / f'{key or "mix"}.{ext}' for key in (available if job.dynamic_id else [None])}
+        publish(job, mix, outputs, ext)
+
+
+@app.task(ignore_result=True)
+def render(job_id, generation, token):
+    from . import render_queue as rq, render_worker
+    import uuid
+    if not render_worker.session or render_worker.stopping.is_set():
+        return
+    with render_worker.lock(str(uuid.UUID(token))) as acquired:
+        if not acquired:
+            return
+        job = rq.claim(render_worker.session, job_id, generation, token)
+        if job is None:
+            return
+        try:
+            create_mix(job)
+        except rq.Interrupted:
+            rq.finish_attempt(job.attempt)
+        except SoftTimeLimitExceeded:
+            rq.finish_attempt(job.attempt, interrupted=True)
+        except Exception as error:
+            traceback.print_exc()
+            rq.finish_attempt(job.attempt, error)
+
+
+# Drain old broker messages without granting them authority to start work.
+@app.task(ignore_result=True)
 def create_static_mix(static_mix_id):
-    create_mix(StaticMix, static_mix_id)
+    return None
 
 
-@app.task()
+@app.task(ignore_result=True)
 def create_dynamic_mix(dynamic_mix_id):
-    create_mix(DynamicMix, dynamic_mix_id)
+    return None
 
 
 @app.task(autoretry_for=(Exception, ),

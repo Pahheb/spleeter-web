@@ -12,7 +12,7 @@ from django.views.decorators.cache import cache_page
 from rest_framework import generics, viewsets
 from rest_framework.views import APIView
 
-from . import recovery
+from . import recovery, render_queue as rq
 from .celery import app
 from .models import *
 from .serializers import *
@@ -174,7 +174,7 @@ class SourceFileView(viewsets.ModelViewSet):
 class SourceTrackRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
     """View that handles SourceTrack deletion and retrieval."""
     queryset = SourceTrack.objects.select_related('source_file').prefetch_related(
-        'static', 'dynamic__additional_stems')
+        'static__render', 'dynamic__render', 'dynamic__additional_stems')
     serializer_class = LiteSourceTrackSerializer
     lookup_field = 'id'
 
@@ -190,43 +190,16 @@ class SourceTrackRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView
             app.control.revoke(str(celery_id), terminate=True, signal=KILL_SIGNAL)
             return super().destroy(request, *args, **kwargs)
 
-        pending_dynamic_mixes = DynamicMix.objects.filter(
-            Q(source_track=instance_id)
-            & (Q(status=TaskStatus.IN_PROGRESS)
-            | Q(status=TaskStatus.QUEUED)))
+        with rq.locked():
+            for job in RenderJob.objects.filter(source_id=instance_id, status__in=RenderJob.UNFINISHED):
+                rq.cancel(job)
+            return super().destroy(request, *args, **kwargs)
 
-        pending_static_mixes = StaticMix.objects.filter(
-            Q(source_track=instance_id)
-            & (Q(status=TaskStatus.IN_PROGRESS)
-            | Q(status=TaskStatus.QUEUED)))
-
-        for dynamic_mix in pending_dynamic_mixes:
-            celery_id = dynamic_mix.celery_id
-            print('Revoking celery task:', celery_id)
-            app.control.revoke(str(celery_id), terminate=True, signal=KILL_SIGNAL)
-
-        for static_mix in pending_static_mixes:
-            celery_id = static_mix.celery_id
-            print('Revoking celery task:', celery_id)
-            app.control.revoke(str(celery_id), terminate=True, signal=KILL_SIGNAL)
-
-        # Delete mixes
-        static_mixes = StaticMix.objects.filter(source_track=instance_id)
-        for track in static_mixes:
-            track.delete()
-
-        dynamic_mixes = DynamicMix.objects.filter(source_track=instance_id)
-        for track in dynamic_mixes:
-            track.delete()
-
-        # Lastly, delete the SourceTrack (along with SourceFile)
-        # This triggers some of the signals defined in signals.py
-        return super().destroy(request, *args, **kwargs)
 
 class SourceTrackListView(generics.ListAPIView):
     """View that handles listing SourceTracks."""
     queryset = SourceTrack.objects.select_related('source_file').prefetch_related(
-        'static', 'dynamic__additional_stems')
+        'static__render', 'dynamic__render', 'dynamic__additional_stems')
     serializer_class = LiteSourceTrackSerializer
 
 class FileSourceTrackView(generics.CreateAPIView):
@@ -236,7 +209,7 @@ class FileSourceTrackView(generics.CreateAPIView):
 class YTSourceTrackView(generics.CreateAPIView):
     """View that handles SourceTrack creation from user-imported YouTube links."""
     queryset = SourceTrack.objects.select_related('source_file').prefetch_related(
-        'static', 'dynamic__additional_stems')
+        'static__render', 'dynamic__render', 'dynamic__additional_stems')
     serializer_class = YTSourceTrackSerializer
 
     def create(self, request, *args, **kwargs):
@@ -319,21 +292,36 @@ class MixCreateView(generics.ListCreateAPIView):
             return JsonResponse({'status': 'error', 'errors': [
                 str(message) for errors in serializer.errors.values() for message in errors
             ]}, status=400)
-        task_id = str(uuid.uuid4())
         try:
-            with transaction.atomic():
-                mix = serializer.save(celery_id=task_id)
+            digest = rq.fingerprint(serializer.validated_data['source_track'].source_file.file)
+            with rq.locked() as queue:
+                # Repeat duplicate validation under the same write lock as insertion.
+                serializer = self.get_serializer(data=request.data)
+                serializer.is_valid(raise_exception=True)
+                mix = serializer.save(celery_id=uuid.uuid4())
+                rq.enqueue(mix, queue, digest)
         except IntegrityError:
             return JsonResponse({'status': 'error', 'errors': ['A mix with these options already exists.']},
                                 status=400)
-        try:
-            self.task.apply_async(args=[str(mix.pk)], task_id=task_id)
-        except Exception:
-            self.queryset.filter(pk=mix.pk).update(
-                status=TaskStatus.ERROR, date_finished=timezone.now(), error='Cannot queue separation')
-            return JsonResponse({'status': 'error', 'errors': ['Cannot queue separation. Check Redis.']},
-                                status=503)
+        except (OSError, ValueError):
+            return JsonResponse({'status': 'error', 'errors': ['Source audio is unavailable.']}, status=409)
         return JsonResponse(serializer.data, status=201)
+
+
+class MixDeleteMixin:
+    def delete(self, request, *args, **kwargs):
+        from rest_framework.response import Response
+        with rq.locked():
+            mix = self.get_object()
+            if hasattr(mix, 'render'):
+                job = mix.render
+                if job.status in RenderJob.UNFINISHED:
+                    rq.cancel(job)
+                    return Response(status=204)
+                transaction.on_commit(lambda: rq.discard(job.storage))
+                job.delete()
+            mix.delete()
+            return Response(status=204)
 
 
 class DynamicMixCreateView(MixCreateView):
@@ -342,20 +330,11 @@ class DynamicMixCreateView(MixCreateView):
     task = create_dynamic_mix
 
 
-class DynamicMixRetrieveDestroyView(generics.RetrieveDestroyAPIView):
+class DynamicMixRetrieveDestroyView(MixDeleteMixin, generics.RetrieveDestroyAPIView):
     """View for handling DynamicMix lookup by ID."""
     serializer_class = LiteDynamicMixSerializer
     queryset = DynamicMix.objects.all()
     lookup_field = 'id'
-
-    def delete(self, request, *args, **kwargs):
-        dynamic_mix = self.get_object()
-        celery_id = dynamic_mix.celery_id
-        # Revoke the celery task
-        print('Revoking celery task:', celery_id)
-        if celery_id:
-            app.control.revoke(str(celery_id), terminate=True, signal=KILL_SIGNAL)
-        return super().destroy(request, *args, **kwargs)
 
 
 class StaticMixCreateView(MixCreateView):
@@ -364,20 +343,12 @@ class StaticMixCreateView(MixCreateView):
     task = create_static_mix
 
 
-class StaticMixRetrieveDestroyView(generics.RetrieveDestroyAPIView):
+class StaticMixRetrieveDestroyView(MixDeleteMixin, generics.RetrieveDestroyAPIView):
     """View for handling StaticMix deletion and retrieval."""
     serializer_class = LiteStaticMixSerializer
     queryset = StaticMix.objects.all()
     lookup_field = 'id'
 
-    def delete(self, request, *args, **kwargs):
-        static_mix = self.get_object()
-        celery_id = static_mix.celery_id
-        # Revoke the celery task
-        print('Revoking celery task:', celery_id)
-        if celery_id:
-            app.control.revoke(str(celery_id), terminate=True, signal=KILL_SIGNAL)
-        return super().destroy(request, *args, **kwargs)
 
 class YTAudioDownloadTaskRetrieveView(generics.RetrieveAPIView):
     """View for handling YTAudioDownloadTask lookup by ID."""

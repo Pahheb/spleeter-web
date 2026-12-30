@@ -32,7 +32,17 @@ def root():
                 Path(settings.DATABASES['default']['NAME']).parent / 'render-checkpoints')
 
 
+def sync_directory(path):
+    if os.name == 'posix':
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def discard(storage):
+    shutil.rmtree(Path(settings.MEDIA_ROOT, settings.SEPARATE_DIR, '.render-' + str(storage)), ignore_errors=True)
     shutil.rmtree(root() / str(storage), ignore_errors=True)
 
 

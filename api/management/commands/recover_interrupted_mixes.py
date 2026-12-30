@@ -18,7 +18,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         with transaction.atomic():
             for model in (StaticMix, DynamicMix):
-                rows = model.objects.filter(status=TaskStatus.IN_PROGRESS)
+                rows = model.objects.filter(status=TaskStatus.IN_PROGRESS, render__isnull=True)
                 if options['workers_stopped']:
                     count = rows.update(
                         status=TaskStatus.ERROR,

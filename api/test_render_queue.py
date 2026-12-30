@@ -92,3 +92,22 @@ class QueueTests(TestCase):
         job.refresh_from_db()
         self.assertEqual(job.status, Job.FAILED)
         self.assertEqual(job.target.status, TaskStatus.ERROR)
+
+    def test_http_and_stale_tasks(self):
+        from . import tasks, render_worker
+        job = self.add()
+        base = '/api/render-queue/'
+        url = f'/api/render-jobs/{job.id}/'
+        self.client.post(base + 'pause/')
+        data = self.client.get(base).json()
+        self.assertTrue(data['paused'])
+        self.assertEqual(data['jobs'][0]['sequence'], job.sequence)
+        with patch.object(render_worker, 'session', self.worker), patch.object(tasks, 'create_mix') as run:
+            tasks.create_dynamic_mix(str(job.dynamic_id))
+            tasks.create_static_mix(str(job.dynamic_id))
+            run.assert_not_called()
+        self.client.post(url + 'pause/')
+        self.client.post(base + 'resume/', {'generation': data['generation']})
+        self.assertIsNone(rq.reserve(self.worker, 1))
+        self.assertEqual(self.client.post(url + 'resume/').status_code, 200)
+        self.assertEqual(self.client.post(url + 'cancel/').json()['history'][0]['status'], Job.CANCELLED)

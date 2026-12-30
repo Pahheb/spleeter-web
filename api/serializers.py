@@ -54,7 +54,15 @@ class SourceFileSerializer(serializers.ModelSerializer):
         fields = ('id', 'file', 'is_youtube', 'youtube_link',
                   'youtube_fetch_task')
 
-class LiteDynamicMixSerializer(serializers.ModelSerializer):
+class RenderMixin(serializers.ModelSerializer):
+    render = serializers.SerializerMethodField()
+
+    def get_render(self, mix):
+        from .render_api import summary
+        return summary(mix.render) if hasattr(mix, 'render') else None
+
+
+class LiteDynamicMixSerializer(RenderMixin):
     inference_precision = serializers.ChoiceField(choices=SELECTABLE, required=False)
     effective_precision = serializers.CharField(read_only=True)
     status = ChoicesSerializerField()
@@ -63,13 +71,13 @@ class LiteDynamicMixSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = DynamicMix
-        fields = ('id', 'source_track', 'separator', 'separator_args', 'bitrate', 'inference_precision', 'effective_precision', 'extra_info',
+        fields = ('id', 'render', 'source_track', 'separator', 'separator_args', 'bitrate', 'inference_precision', 'effective_precision', 'extra_info',
                   'artist', 'title', 'vocals_url', 'other_url', 'piano_url', 'bass_url',
                   'drums_url', 'guitar_url', 'parts', 'stem_urls', 'status', 'error',
                   'date_created', 'date_finished')
 
 
-class LiteStaticMixSerializer(serializers.ModelSerializer):
+class LiteStaticMixSerializer(RenderMixin):
     inference_precision = serializers.ChoiceField(choices=SELECTABLE, required=False)
     effective_precision = serializers.CharField(read_only=True)
     status = ChoicesSerializerField()
@@ -78,7 +86,7 @@ class LiteStaticMixSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = StaticMix
-        fields = ('id', 'source_track', 'separator', 'separator_args', 'bitrate', 'inference_precision', 'effective_precision', 'extra_info',
+        fields = ('id', 'render', 'source_track', 'separator', 'separator_args', 'bitrate', 'inference_precision', 'effective_precision', 'extra_info',
                   'artist', 'title', 'vocals', 'drums', 'bass', 'other', 'piano', 'guitar',
                   'parts', 'status', 'url', 'error', 'date_created', 'date_finished')
 

@@ -15,7 +15,7 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
-from . import exports, recovery, stems, tasks
+from . import exports, recovery, stems, tasks, render_worker, render_queue
 from .models import SourceTrack, SourceFile, StaticMix, DynamicMix, TaskStatus
 from .separators import deformer_separator as adapter
 
@@ -70,6 +70,13 @@ class MixTests(TestCase):
         settings = override_settings(MEDIA_ROOT=directory.name, DEFAULT_FILE_STORAGE='api.storage.FileSystemStorage')
         settings.enable()
         self.addCleanup(settings.disable)
+        session = patch.object(render_worker, 'session', uuid.uuid4())
+        session.start()
+        self.addCleanup(session.stop)
+        private = patch.dict(os.environ, RENDER_CHECKPOINT_DIR=directory.name)
+        private.start()
+        self.addCleanup(private.stop)
+        render_queue.recover(render_worker.session, render_queue.worker_profile())
         self.client = APIClient()
         file = SourceFile.objects.create(file=ContentFile(b'input', name='track.wav'))
         self.track = SourceTrack.objects.create(source_file=file, artist='Artist', title='Track')
@@ -80,8 +87,14 @@ class MixTests(TestCase):
         with patch.object(getattr(tasks, 'create_' + kind + '_mix'), 'apply_async') as enqueue:
             response = self.client.post(f'/api/mix/{kind}/', dict(self.payload, **kwargs), format='json')
             self.assertEqual(response.status_code, expected, response.content)
-            self.assertEqual(enqueue.call_count, int(expected == 201))
+            enqueue.assert_not_called()
             return response.json()
+
+    def execute(self, result):
+        args = render_queue.reserve(render_worker.session, 1)
+        if args:
+            self.assertEqual(args[0], result['render']['id'])
+            tasks.render(*args)
 
     def test_precision_is_part_of_mix_identity(self):
         for kind in ('static', 'dynamic'):
@@ -112,7 +125,7 @@ class MixTests(TestCase):
         with self.assertRaises(IntegrityError), transaction.atomic():
             mix.save()
         with patch.object(tasks, 'run_separation', side_effect=lambda mix, src, dest, parts: write_audio(dest)):
-            tasks.create_static_mix(result['id'])
+            self.execute(result)
         parsed = recovery.parse_mix_dir(result['id'])
         self.assertEqual(parsed['parts'], ['ac_guitar', 'sfx'])
         self.assertEqual(parsed['separator_args']['mode'], 12)
@@ -149,7 +162,7 @@ class MixTests(TestCase):
             for part in stems.NATIVE:
                 write_audio(output / (part + '.wav'))
         with patch.object(tasks, 'run_separation', side_effect=render):
-            tasks.create_dynamic_mix(result['id'])
+            self.execute(result)
         obj = DynamicMix.objects.get(pk=result['id'])
         self.assertEqual(obj.status, TaskStatus.DONE, obj.error)
         url = '/api/mix/dynamic/' + result['id'] + '/'
@@ -183,7 +196,7 @@ class MixTests(TestCase):
                         audio.writeframes(struct.pack('<hh', 24576, -12288) * 100)
 
             with patch.object(tasks, 'run_separation', side_effect=render):
-                tasks.create_dynamic_mix(result['id'])
+                self.execute(result)
             gains = {key: float(key in ('vocals', 'other')) for key in parts}
             url = '/api/mix/dynamic/' + result['id'] + '/export/'
             response = self.client.post(url, {'gains': gains}, format='json')
@@ -235,7 +248,7 @@ class MixTests(TestCase):
                 write_audio(output / (name + '.wav'))
 
         with patch.object(tasks, 'run_separation', side_effect=render):
-            tasks.create_dynamic_mix(result['id'])
+            self.execute(result)
         mix = DynamicMix.objects.get(pk=result['id'])
         self.assertEqual(mix.status, TaskStatus.DONE, mix.error)
         self.assertCountEqual(mix.stem_urls(), stems.MODES[6])
@@ -245,9 +258,9 @@ class MixTests(TestCase):
     def test_cancelled_and_failed(self):
         result = self.submit('dynamic')
         with patch.object(tasks, 'run_separation', side_effect=RuntimeError('test error')):
-            tasks.create_dynamic_mix(result['id'])
+            self.execute(result)
         self.assertEqual(DynamicMix.objects.get().error, 'test error')
         DynamicMix.objects.all().delete()
         with patch.object(tasks, 'run_separation') as inference:
-            tasks.create_dynamic_mix(result['id'])
+            self.execute(result)
             inference.assert_not_called()

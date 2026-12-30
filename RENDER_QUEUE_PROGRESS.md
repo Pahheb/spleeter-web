@@ -11,3 +11,7 @@ Work order: durable state and startup fence, incremental checkpoints, inference 
 ## Persistent state
 
 Added migration 0016 and transactional queue controls. SQLite write-first locking, ordered claims and generation checks passed the disposable Django suite (61 tests, 19 skips), system check and migration consistency. Next wire the scheduler and HTTP controls.
+
+## Worker and HTTP integration
+
+The slow worker starts its coordinator before the consumer, and an isolated Celery prefork smoke run logged recovery before connection and readiness. Added the private volume, controls, transactionally gated dispatch, local publication and history. Legacy tasks only drain. Django checks and 62 tests passed (19 optional skips). Next add cooperative inference boundaries and the durable manifest.

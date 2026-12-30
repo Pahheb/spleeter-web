@@ -71,3 +71,10 @@ def delete_dynamic_mix(sender, instance, using, **kwargs):
                                 str(instance.id))
         shutil.rmtree(directory, ignore_errors=True)
         print('Removed directory: ', directory)
+
+
+@receiver(post_delete, sender='api.RenderJob', dispatch_uid='render_checkpoint_cleanup')
+def cleanup_render(sender, instance, **kwargs):
+    from django.db import transaction
+    from .render_queue import discard
+    transaction.on_commit(lambda: discard(instance.storage))

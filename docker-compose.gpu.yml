@@ -1,5 +1,6 @@
 x-celery-env: &celery-env
   - TF_CPP_MIN_LOG_LEVEL=2
+  - RENDER_CHECKPOINT_DIR=/var/lib/spleeter/render-checkpoints
   - SEPARATION_DEVICE
   - DEFORMER_DEVICE
   - DEMUCS_DEVICE
@@ -57,6 +58,7 @@ services:
   api:
     image: jeffreyca/spleeter-web-backend:${TAG:-latest}-gpu
     volumes:
+      - render-checkpoints:/var/lib/spleeter/render-checkpoints
       - assets:/webapp/frontend/assets
       - sqlite-data:/webapp/sqlite
       - staticfiles:/webapp/staticfiles
@@ -64,6 +66,7 @@ services:
     tty: true
     environment:
       - TF_CPP_MIN_LOG_LEVEL=2
+      - RENDER_CHECKPOINT_DIR=/var/lib/spleeter/render-checkpoints
       - DJANGO_SETTINGS_MODULE=django_react.settings_docker
       - CELERY_BROKER_URL=redis://redis:6379/0
       - CELERY_RESULT_BACKEND=redis://redis:6379/0
@@ -108,9 +111,11 @@ services:
       - redis
     restart: always
   celery-slow:
+    stop_grace_period: 3m
     image: jeffreyca/spleeter-web-backend:${TAG:-latest}-gpu
     entrypoint: ./celery-slow-entrypoint.sh
     volumes:
+      - render-checkpoints:/var/lib/spleeter/render-checkpoints
       - celery-data:/webapp/celery
       - pretrained-models:/webapp/pretrained_models
       - sqlite-data:/webapp/sqlite
@@ -135,4 +140,5 @@ volumes:
   pretrained-models:
   redis-data:
   sqlite-data:
+  render-checkpoints:
   staticfiles:

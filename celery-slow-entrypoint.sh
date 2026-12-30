@@ -6,6 +6,6 @@ echo "Starting Celery (slow)"
 
 mkdir -p celery
 
-celery -A api worker -l INFO -Q slow_queue \
+exec celery -A api worker --prefetch-multiplier=1 -l INFO -Q slow_queue \
     --concurrency $CELERY_SLOW_QUEUE_CONCURRENCY \
-    --statedb=./celery/celery-slow.state 
+    --statedb=./celery/celery-slow.state
