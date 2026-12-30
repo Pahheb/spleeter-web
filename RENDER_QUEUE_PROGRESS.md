@@ -7,3 +7,7 @@ Created feature/persistent-render-queue from a5c4d98, fast-forwarded to 7dd41d6 
 Disposable offline CPU container passed Django check, migration consistency, 57 tests (19 optional skips). The existing Node 16 frontend image built the production bundle. The installed preview DeFormer inference file matches the inspected pinned source (SHA-256 1839de9bf862427d175b2c88853d9eaaec8729d169bf59d17fafb17dbee784d1).
 
 Work order: durable state and startup fence, incremental checkpoints, inference and publication, frontend, fault tests and preview, guarded measurements, documentation and fork-only push. Never start previous unfinished work until explicit Resume Queue. Stop hardware trials at 88 C GPU edge, 92 C Tctl or under 4 GiB available memory. Earlier DeFormer runs exceeded this limit.
+
+## Persistent state
+
+Added migration 0016 and transactional queue controls. SQLite write-first locking, ordered claims and generation checks passed the disposable Django suite (61 tests, 19 skips), system check and migration consistency. Next wire the scheduler and HTTP controls.

@@ -630,3 +630,77 @@ class DynamicMixStem(models.Model):
 
     class Meta:
         unique_together = [('mix', 'name')]
+
+
+class RenderQueue(models.Model):
+    """Single writer gate shared by HTTP requests and the slow worker."""
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    paused = models.BooleanField(default=True)
+    recovered = models.BooleanField(default=False)
+    suspended = models.BooleanField(default=False)
+    generation = models.UUIDField(default=uuid.uuid4)
+    worker = models.UUIDField(null=True)
+    profile = models.JSONField(default=dict)
+    heartbeat = models.DateTimeField(null=True)
+    updated = models.DateTimeField(auto_now=True)
+
+
+class RenderJob(models.Model):
+    QUEUED, RUNNING, PAUSING, PAUSED = 'Queued', 'In Progress', 'Pausing', 'Paused'
+    DONE, FAILED, CANCELLED = 'Completed', 'Failed', 'Cancelled'
+    ACTIVE = (RUNNING, PAUSING)
+    UNFINISHED = (QUEUED, RUNNING, PAUSING, PAUSED)
+
+    sequence = models.BigAutoField(primary_key=True)
+    id = models.UUIDField(default=uuid.uuid4, unique=True)
+    source = models.ForeignKey(SourceTrack, on_delete=models.CASCADE)
+    static = models.OneToOneField(StaticMix, null=True, on_delete=models.SET_NULL, related_name='render')
+    dynamic = models.OneToOneField(DynamicMix, null=True, on_delete=models.SET_NULL, related_name='render')
+    specification = models.JSONField(default=dict)
+    execution = models.JSONField(default=dict)
+    status = models.CharField(max_length=16, default=QUEUED, db_index=True)
+    reason = models.CharField(max_length=24, blank=True)
+    restart_required = models.BooleanField(default=False)
+    error = models.TextField(blank=True)
+    dispatch = models.UUIDField(null=True)
+    dispatched = models.DateTimeField(null=True)
+    attempt = models.UUIDField(null=True)
+    storage = models.UUIDField(default=uuid.uuid4)
+    committed = models.PositiveIntegerField(default=0)
+    total = models.PositiveIntegerField(default=0)
+    created = models.DateTimeField(auto_now_add=True)
+    started = models.DateTimeField(null=True)
+    updated = models.DateTimeField(auto_now=True)
+    finished = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ['sequence']
+        constraints = [
+            models.CheckConstraint(check=models.Q(static=None) | models.Q(dynamic=None),
+                                   name='one_render_target'),
+        ]
+
+    @property
+    def resumable(self):
+        return self.specification['separator'] in (*BS_ROFORMER_FAMILY, stems.DEFORMER)
+
+    @property
+    def target(self):
+        return self.dynamic if self.dynamic_id else self.static
+
+
+class RenderCheckpoint(models.Model):
+    """File data are durable before this manifest row becomes visible."""
+    id = models.AutoField(primary_key=True)
+    job = models.ForeignKey(RenderJob, on_delete=models.CASCADE, related_name='batches')
+    next_window = models.PositiveIntegerField()
+    frontier = models.PositiveBigIntegerField()
+    end = models.PositiveBigIntegerField()
+    prefix = models.CharField(max_length=110)
+    tail = models.CharField(max_length=110, blank=True)
+    state = models.JSONField(default=dict)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['next_window']
+        constraints = [models.UniqueConstraint(fields=('job', 'next_window'), name='unique_render_batch')]

@@ -1,0 +1,94 @@
+import uuid
+from unittest.mock import patch
+from tempfile import TemporaryDirectory
+from django.test import TestCase
+
+from . import render_queue as rq
+from .models import DynamicMix, SourceTrack, SourceFile, RenderJob as Job, RenderQueue, TaskStatus
+
+
+class QueueTests(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        env = patch.dict('os.environ', RENDER_CHECKPOINT_DIR=directory.name)
+        env.start()
+        self.addCleanup(env.stop)
+        self.worker = uuid.uuid4()
+        rq.recover(self.worker, rq.worker_profile())
+
+    def add(self, separator='deformer'):
+        track = SourceTrack.objects.create(source_file=SourceFile.objects.create())
+        mix = DynamicMix.objects.create(source_track=track, separator=separator)
+        return rq.enqueue(mix, RenderQueue.objects.get(), 'test')
+
+    def resume(self):
+        rq.global_action('resume', str(RenderQueue.objects.get().generation))
+
+    def test_recovery(self):
+        a, b, c = self.add(), self.add(), self.add()
+        rq.control(b.id, 'pause')
+        args = rq.reserve(self.worker, 1)
+        claimed = rq.claim(self.worker, *args)
+        self.assertEqual(claimed.id, a.id)
+        self.assertIsNone(rq.claim(self.worker, *args))
+        self.assertIsNone(rq.reserve(self.worker, 1))
+        old = RenderQueue.objects.get()
+        self.worker = uuid.uuid4()
+        rq.recover(self.worker, {})
+        self.assertEqual(list(Job.objects.values_list('reason', flat=True)), ['interrupted', 'manual', ''])
+        self.assertEqual(Job.objects.get(id=c.id).status, Job.QUEUED)
+        self.assertIsNone(rq.reserve(self.worker, 1))
+        self.assertIsNone(rq.claim(old.worker, *args))
+        with self.assertRaises(rq.Conflict):
+            rq.global_action('resume', str(old.generation))
+        self.resume()
+        self.assertIsNone(rq.claim(self.worker, *args))
+        self.assertEqual(rq.reserve(self.worker, 1)[0], str(a.id))
+        self.assertEqual(Job.objects.get(id=b.id).status, Job.PAUSED)
+
+    def test_controls(self):
+        a, b = self.add(), self.add()
+        active = rq.claim(self.worker, *rq.reserve(self.worker, 1))
+        for _ in range(2):
+            rq.control(a.id, 'pause')
+        self.assertEqual(Job.objects.get(id=a.id).status, Job.PAUSING)
+        rq.finish_attempt(active.attempt)
+        self.assertEqual(rq.reserve(self.worker, 1)[0], str(b.id))
+        rq.global_action('pause', None)
+        for _ in range(2):
+            rq.control(a.id, 'resume')
+        self.assertIsNone(rq.reserve(self.worker, 1))
+        self.resume()
+        self.assertEqual(rq.reserve(self.worker, 1)[0], str(a.id))
+        for _ in range(2):
+            rq.control(a.id, 'cancel')
+        self.assertFalse(DynamicMix.objects.filter(pk=a.dynamic_id).exists())
+        self.assertEqual(Job.objects.get(id=a.id).status, Job.CANCELLED)
+        self.assertEqual(rq.reserve(self.worker, 1)[0], str(b.id))
+
+    def test_empty_and_unsupported(self):
+        self.assertFalse(RenderQueue.objects.get().paused)
+        rq.global_action('pause', None)
+        rq.recover(self.worker, {})
+        self.assertTrue(RenderQueue.objects.get().paused)
+        self.resume()
+        job = self.add('spleeter')
+        active = rq.claim(self.worker, *rq.reserve(self.worker, 1))
+        rq.global_action('pause', None)
+        rq.finish_attempt(active.attempt)
+        self.resume()
+        self.assertIsNone(rq.reserve(self.worker, 1))
+        with self.assertRaises(rq.Conflict):
+            rq.control(job.id, 'resume')
+        rq.control(job.id, 'restart', 'test')
+        self.assertEqual(rq.reserve(self.worker, 1)[0], str(job.id))
+
+    def test_failed(self):
+        job = self.add()
+        active = rq.claim(self.worker, *rq.reserve(self.worker, 1))
+        rq.finish_attempt(active.attempt, RuntimeError('error'))
+        rq.recover(self.worker, {})
+        job.refresh_from_db()
+        self.assertEqual(job.status, Job.FAILED)
+        self.assertEqual(job.target.status, TaskStatus.ERROR)
