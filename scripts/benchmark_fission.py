@@ -23,7 +23,12 @@ def main():
     parser.add_argument('--runs', type=int, default=1)
     parser.add_argument('--device', default='rocm')
     parser.add_argument('--reference', type=Path)
+    parser.add_argument('--truth', type=Path, help='Aligned source-rate stereo NPZ keyed by stem')
     args = parser.parse_args()
+    if args.truth and not args.reference:
+        parser.error('--truth also requires a comparison reference')
+    if args.runs < 1:
+        parser.error('At least one measured pass is required')
     import torch
     import soundfile
     import stem_fission
@@ -66,6 +71,9 @@ def main():
     from contextlib import nullcontext
     from api.separators.stem_fission_separator import bounded_attention
     from api.separators.stem_fission_separator import paced
+    from api.fission import schedule
+    samples = (wave.size(-1) * 44100 + rate - 1) // rate
+    _, starts = schedule(samples, dict(length=352800, stride=352800 // model.overlap, extend=model.extend_edges))
     for run in range(args.runs):
         start = stamp()
         with paced() if args.cool and device == 'cuda' else nullcontext():
@@ -74,12 +82,15 @@ def main():
         seconds = stamp() - start
         arrays = {key: value.numpy() for key, value in result.items()}
         assert all(v.shape == (2, wave.size(-1)) and np.isfinite(v).all() for v in arrays.values())
-        print(json.dumps(dict(run=run, seconds=seconds, rtf=seconds * rate / wave.size(-1),
+        print(json.dumps(dict(run=run, model=args.model, quality=args.quality or spec.default_quality,
+                              precision=args.precision, cooled=args.cool, rows=args.rows, bounded=args.bounded,
+                              windows=len(starts), per_window_s=seconds / len(starts), seconds=seconds, rtf=seconds * rate / wave.size(-1),
                               rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                               peak_bytes=torch.cuda.max_memory_allocated() if device == 'cuda' else 0)))
         if args.reference:
-            with np.load(args.reference) as ref:
-                print(json.dumps({key: compare(value, ref[key]) for key, value in arrays.items()}))
+            with np.load(args.reference) as ref, (np.load(args.truth) if args.truth else nullcontext()) as truth:
+                print(json.dumps({key: compare(value, ref[key], truth[key] if truth is not None else None)
+                                  for key, value in arrays.items()}))
         if not run:
             with args.output.open('xb') as handle:
                 np.savez(handle, **arrays)

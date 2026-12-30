@@ -52,6 +52,17 @@ class PlanTests(SimpleTestCase):
             path.unlink()
             self.assertRaises(FileNotFoundError, weights.provision, 'fixture.pt')
             get.assert_called_once()
+            stage = path.with_suffix('.part')
+            stage.write_bytes(data)
+            self.assertEqual(weights.provision('fixture.pt').read_bytes(), data)
+            path.unlink()
+            os.environ['STEM_FISSION_OFFLINE'] = '0'
+            stage.write_bytes(data[:3])
+            reply.status_code = 206
+            reply.headers = {'Content-Range': 'bytes 3-6/7'}
+            reply.iter_content.return_value = [data[3:]]
+            self.assertEqual(weights.provision('fixture.pt').read_bytes(), data)
+            self.assertEqual(get.call_args.kwargs['headers'], {'Range': 'bytes=3-'})
 
 
 @skipUnless(os.getenv('STEM_FISSION_AUDIO_TESTS') == '1', 'optional official runtime')
@@ -93,7 +104,6 @@ class OfficialTests(SimpleTestCase):
                     actual = adapted.separate(wave, rate)
                     for name, value in ref.separate(wave, rate).items():
                         self.assertTrue(torch.equal(actual[name], value), (quality, length, name))
-
 
 
 @override_settings(STEM_FISSION_ENABLED=True)
@@ -225,6 +235,14 @@ class QueueTests(TestCase):
                 self.assertTrue(torch.equal(results[name], expected[name]))
             sep.sources(path, ['other'])
             self.assertEqual(len(calls), 4)
+            # Highest and High both refine three times, but use different strides.
+            # Medium and High share a stride, but use different pass counts.
+            for quality, precision in [('high', 'fp32'), ('medium', 'fp32'), ('medium', 'bf16')]:
+                alternate = adapter.FissionSeparator(sf.LARGE, {'quality': quality}, 'cpu', 0,
+                                                     Inference(precision))
+                alternate.sources(path, ['bass'])
+                alternate.sources(path, ['bass'])
+            self.assertEqual(calls[4:], [['bass']] * 3)
 
     @skipUnless(os.getenv('STEM_FISSION_AUDIO_TESTS') == '1', 'optional official runtime')
     def test_queue_publication_and_reuse(self):

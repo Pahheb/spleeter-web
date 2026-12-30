@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Alert, Button, Spinner } from 'react-bootstrap';
 import { RENDER_JOBS, RENDER_QUEUE } from '../Constants';
 import { QueueState, RenderAction, RenderJob } from '../models/Render';
+import { Separator, separatorLabelMap } from '../models/Separator';
 import { SongData } from '../models/SongData';
 
 const reasons: Record<string, string> = {
@@ -188,7 +189,7 @@ export default class RenderQueue extends React.Component<Props, State> {
         <span>
           #{job.sequence} {song?.title}{' '}
           <small>
-            {job.separator} · {job.kind}
+            {separatorLabelMap[job.separator as Separator] || job.separator} · {job.kind}
           </small>
         </span>
         <RenderControls job={job} />

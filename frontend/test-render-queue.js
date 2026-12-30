@@ -10,6 +10,7 @@ require.extensions['.tsx'] = (module, filename) => {
   });
   module._compile(outputText, filename);
 };
+require.extensions['.ts'] = require.extensions['.tsx'];
 const { default: Queue, describe, RenderControls, sendAction } = require('./src/components/RenderQueue');
 const job = { sequence: 3, status: 'Paused', reason: 'manual', total: 4, progress: 25, actions: ['resume', 'cancel'] };
 assert.strictEqual(describe(job), 'Paused by you · 25%');
@@ -41,7 +42,6 @@ assert.rejects(sendAction('/api/render-queue/resume/', 'current'), /Queue change
   console.log('Render queue controls, recovery and stale activation checks passed');
 });
 
-require.extensions['.ts'] = require.extensions['.tsx'];
 const Fission = require('./src/components/SongTable/Form/FissionForm').default;
 const { partsFor } = require('./src/models/PartId');
 const { getMixModelPresentation } = require('./src/models/Separator');

@@ -71,13 +71,20 @@ def network_boundary(model, session, index, chunk):
             session.boundary()
             frames = mixture.size(-1)
             path = folder / f'network-{index}-{number}.pending'
+
+            def checksum(data):
+                # Bind the private payload to this window, network and storage generation.
+                sha = hashlib.sha256(f'{folder.name}/{path.name}'.encode())
+                sha.update(data)
+                return sha.digest()
+
             if path.exists():
                 if path.is_symlink() or path.stat().st_size != frames * 8 + 32:
                     raise rq.Incompatible('Invalid intermediate network result. Restart this render.')
                 with path.open('rb') as stream:
-                    checksum = stream.read(32)
+                    expected = stream.read(32)
                     data = np.fromfile(stream, dtype='<f4')
-                if hashlib.sha256(data).digest() != checksum or not np.isfinite(data).all():
+                if checksum(data) != expected or not np.isfinite(data).all():
                     raise rq.Incompatible('Corrupt intermediate network result. Restart this render.')
                 return torch.from_numpy(data).view(1, 1, 2, frames).to(mixture.device)
             value = network(mixture, features, passes)
@@ -87,7 +94,7 @@ def network_boundary(model, session, index, chunk):
                     raise ValueError('Invalid instrument estimate')
                 stage = path.with_suffix('.part')
                 with stage.open('wb') as stream:
-                    stream.write(hashlib.sha256(data).digest())
+                    stream.write(checksum(data))
                     data.tofile(stream)
                     stream.flush()
                     os.fsync(stream.fileno())

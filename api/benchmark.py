@@ -17,13 +17,14 @@ import numpy as np
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    models = ['htdemucs', 'htdemucs_ft', 'hdemucs_mmi', 'mdx_extra', 'bs_roformer_6s']
+    models = ['htdemucs', 'htdemucs_ft', 'hdemucs_mmi', 'mdx_extra', 'bs_roformer_6s', 'bs_roformer']
     if find_spec('api.separators.deformer_separator'):
         from .stems import CHECKPOINTS
         models.extend('deformer_' + key for key in CHECKPOINTS)
     parser.add_argument('model', choices=models)
     parser.add_argument('audio', type=Path)
     parser.add_argument('--device', choices=['cpu', 'rocm', 'cuda'], default='cpu')
+    parser.add_argument('--cool', action='store_true', help='Space GPU operations during thermal validation')
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--shifts', type=int, default=0)
     parser.add_argument('--reference', type=Path, help='Compare with .npy on either device, create missing CPU reference')
@@ -49,13 +50,13 @@ def main():
     args = parser.parse_args()
     if args.compile and (args.profile or args.operator_profile):
         parser.error('Profile and compile in separate runs to avoid tracing instrumentation')
-    if args.compile and not (args.model.startswith('deformer_') or args.model == 'bs_roformer_6s'):
+    if args.compile and not (args.model.startswith('deformer_') or args.model.startswith('bs_roformer')):
         parser.error('Compilation probes require DeFormer or BS-RoFormer')
     if args.compile and args.lowmem and args.compile == 'bottleneck':
         parser.error('ZFTurbo bypasses the original bottleneck forward')
     family = 'DEFORMER' if args.model.startswith('deformer_') else 'BS_ROFORMER'
     if args.batch_size is not None:
-        if family != 'DEFORMER' and args.model != 'bs_roformer_6s':
+        if family != 'DEFORMER' and not args.model.startswith('bs_roformer'):
             parser.error('Batch override requires DeFormer or BS-RoFormer')
         key = 'DEFORMER_LOWMEM' if args.lowmem else family
         os.environ[key + '_BATCH_SIZE'] = str(args.batch_size)
@@ -70,7 +71,7 @@ def main():
                 parser.error('DeFormer tuning requires a DeFormer model')
             os.environ['DEFORMER_' + key] = str(value)
     if args.precision or args.attention or args.rotary:
-        if family != 'DEFORMER' and args.model != 'bs_roformer_6s':
+        if family != 'DEFORMER' and not args.model.startswith('bs_roformer'):
             parser.error('Precision and attention settings require DeFormer or BS-RoFormer')
         if args.rotary:
             os.environ[family + '_ROTARY'] = args.rotary
@@ -118,8 +119,10 @@ def main():
     if gpu:
         torch.cuda.reset_peak_memory_stats()
 
+    if args.model == 'bs_roformer' and args.stems:
+        parser.error('Use the native six-stem mode for selective decoding benchmarks.')
     model_id = args.model
-    options = {} if model_id == 'bs_roformer_6s' else dict(random_shifts=args.shifts)
+    options = {} if model_id.startswith('bs_roformer') else dict(random_shifts=args.shifts)
     if model_id.startswith('deformer_'):
         options = dict(mode=12, overlap=0.5, checkpoint=model_id[len('deformer_'):])
         if args.lowmem:
@@ -147,7 +150,7 @@ def main():
                        mlp_rows=separator.mlp_tokens, slots=getattr(model.model, 'slots_per_decode', None),
                        batch_size=separator.batch, low_memory='zfturbo' if separator.zfturbo else separator.low,
                        slice_elements=None if separator.zfturbo else separator.slice_elements)
-    elif model_id == 'bs_roformer_6s':
+    elif model_id.startswith('bs_roformer'):
         options.update(batch_size=int(separator.config.inference.batch_size),
                        overlap=int(separator.config.inference.num_overlap),
                        segment_frames=int(separator.config.inference.dim_t))
@@ -158,13 +161,13 @@ def main():
     if model_id == 'deformer':
         from .stems import NATIVE
         native = list(NATIVE)
-    elif model_id == 'bs_roformer_6s':
+    elif model_id.startswith('bs_roformer'):
         native = list(separator.config.training.instruments)
     names = args.stems or native
     if args.stems and (len(set(names)) != len(names) or not set(names).issubset(native)):
         parser.error('Expected distinct native stem names')
     if native:
-        options['names'] = names
+        options['names'] = list(separator._groups()) if model_id == 'bs_roformer' else names
 
     # Fixed FFmpeg stereo decode for all backends. Benchmark model time independently of codecs.
     pcm = subprocess.check_output(['ffmpeg', '-v', 'error', '-nostdin', '-i', str(args.audio),
@@ -173,12 +176,22 @@ def main():
     del pcm
 
     def infer():
+        if args.cool and gpu:
+            from .separators.stem_fission_separator import paced
+            with paced():
+                return infer_once()
+        return infer_once()
+
+    def infer_once():
         random.seed(0)
         torch.manual_seed(0)
         if model_id == 'deformer':
             return list(separator.infer(model, wave, 44100, names).values())
-        if model_id == 'bs_roformer_6s':
-            return [torch.from_numpy(x) for x in separator.demix(wave.numpy(), model, names).values()]
+        if model_id.startswith('bs_roformer'):
+            values = separator.demix(wave.numpy(), model, names)
+            if model_id == 'bs_roformer':
+                values = separator._get_output_stems(values)
+            return [torch.from_numpy(x) for x in values.values()]
         return list(separator.infer(model, wave))
 
     profile = {}
@@ -228,7 +241,7 @@ def main():
         summarize(compilation)
     duration = wave.size(-1) / 44100
     median = statistics.median(timings) if timings else None
-    report = dict(model=args.model, options=options, runtime=torch.__version__, backend=device,
+    report = dict(model=args.model, cooled=args.cool and gpu, options=options, runtime=torch.__version__, backend=device,
                   gpu=torch.cuda.get_device_name() if gpu else None, precision=mode.precision.upper() if mode else 'FP32',
                   profile=profile, tuning=tuning, threads=torch.get_num_threads(), compilation=compilation,
                   windows=sum(windows) or None, batches=len(windows) or None,

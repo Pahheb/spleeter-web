@@ -124,6 +124,11 @@ const modelFormatter: ColumnFormatter<MixItem> = (cellContent, row) => {
       ) : (
         badge
       )}
+      {row.mix.separator.startsWith('stem_fission_') && row.mix.extra_info[1] && (
+        <Badge className="ml-1" variant="light" title="Quality">
+          {row.mix.extra_info[1]}
+        </Badge>
+      )}
       {row.mix.effective_precision &&
         (row.mix.separator === 'deformer' ||
           row.mix.separator.startsWith('bs_roformer') ||

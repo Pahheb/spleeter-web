@@ -42,12 +42,25 @@ def provision(name, boundary=lambda: None):
         with path.open('rb') as stream:
             return hashlib.file_digest(stream, 'sha256').hexdigest() == expected
 
+    def publish():
+        partial.replace(target)
+        fd = os.open(folder, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return target
+
     with FileLock(str(target) + '.lock', timeout=1800):
         boundary()
         if target.exists():
             if valid(target):
                 return target
             raise ValueError(f'Corrupt {name}. Move the damaged file aside and provision again.')
+        if partial.is_symlink():
+            raise ValueError(f'Unsafe staging path for {name}. Move the link aside.')
+        if partial.is_file() and valid(partial):
+            return publish()
         if os.getenv('STEM_FISSION_OFFLINE') == '1':
             raise FileNotFoundError(f'Missing {name}. Provision revision {REVISION} before offline use.')
         url = f'https://huggingface.co/facebook/stem-fission/resolve/{REVISION}/{name}'
@@ -76,13 +89,7 @@ def provision(name, boundary=lambda: None):
                 if not valid(partial):
                     partial.unlink()
                     raise ValueError(f'Integrity check failed for {name}. Retry provisioning.')
-                partial.replace(target)
-                fd = os.open(folder, os.O_DIRECTORY)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-                return target
+                return publish()
             except requests.RequestException as exc:
                 if attempt == 2:
                     raise RuntimeError(f'Cannot download {name} ({type(exc).__name__}). Check Hugging Face access.') from None
