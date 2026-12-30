@@ -1,6 +1,6 @@
 import { DeformerOptions, defaultDeformer } from '../../../models/MusicParts';
 import axios from 'axios';
-import { InferencePrecision } from '../../../models/Separator';
+import { InferencePrecision, FissionOptions } from '../../../models/Separator';
 import * as React from 'react';
 import { Alert, Button, Modal } from 'react-bootstrap';
 import { DEFAULT_MODEL, DEFAULT_OUTPUT_FORMAT } from '../../../Constants';
@@ -23,6 +23,7 @@ interface State {
    */
   model: string;
   options: DeformerOptions;
+  fission?: FissionOptions;
   precision: InferencePrecision | undefined;
   /**
    * Random shifts parameter (Demucs).
@@ -51,6 +52,7 @@ class DynamicMixModal extends React.Component<Props, State> {
     this.state = {
       model: DEFAULT_MODEL,
       options: defaultDeformer,
+      fission: undefined,
       precision: undefined,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
@@ -66,6 +68,7 @@ class DynamicMixModal extends React.Component<Props, State> {
     this.setState({
       model: DEFAULT_MODEL,
       options: defaultDeformer,
+      fission: undefined,
       precision: undefined,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
@@ -103,11 +106,12 @@ class DynamicMixModal extends React.Component<Props, State> {
       inference_precision: this.state.precision,
       separator: this.state.model,
       separator_args:
-        this.state.model === 'deformer'
+        this.state.fission ||
+        (this.state.model === 'deformer'
           ? this.state.options
           : {
               random_shifts: this.state.randomShifts,
-            },
+            }),
       bitrate: this.state.outputFormat,
     };
 
@@ -134,9 +138,9 @@ class DynamicMixModal extends React.Component<Props, State> {
       });
   };
 
-  handleModelChange = (newModel: string, options = defaultDeformer): void => {
+  handleModelChange = (newModel: string, options = defaultDeformer, fission?: FissionOptions): void => {
     const precision = newModel === this.state.model && !options.lowmem ? this.state.precision : undefined;
-    this.setState({ model: newModel, options, precision });
+    this.setState({ model: newModel, options, fission, precision });
     console.log('Model change:', newModel);
   };
 
@@ -157,7 +161,7 @@ class DynamicMixModal extends React.Component<Props, State> {
       return null;
     }
 
-    const slowCpuModel = model === 'deformer' || model.startsWith('bs_roformer');
+    const slowCpuModel = model === 'deformer' || model.startsWith('bs_roformer') || model.startsWith('stem_fission_');
 
     return (
       <Modal size="lg" show={show} onHide={!isCreating ? this.onHide : undefined} onExited={this.onExited}>
@@ -186,7 +190,10 @@ class DynamicMixModal extends React.Component<Props, State> {
           <Button variant="outline-danger" disabled={isCreating} onClick={this.onHide}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={this.onSubmit} disabled={isCreating}>
+          <Button
+            variant="primary"
+            onClick={this.onSubmit}
+            disabled={isCreating || (model === 'stem_fission_dereverb' && !this.state.fission?.input)}>
             Create Mix
           </Button>
         </Modal.Footer>

@@ -19,3 +19,7 @@ The official Python runtime passed four tests including all six distinct variant
 Small BF16 with independent SDPA batches and bounded axial and spectral rows completed the guarded 4 s synthetic ROCm test in 28.106 s with explicit benchmark cooling. GPU allocation peaked at 3,471,178,240 bytes. Official CPU BF16 completed under a one-core quota and cooling in 126.338 s. Cross-backend relative L2 on Other was 0.000671. The nearly silent three estimates had relative errors 0.40–0.52 and RMS errors under 0.000009. This is a compatibility check on synthetic noise and a sweep. A two-thread CPU attempt hit 92°C. All eight weights verified. Large Medium BF16 bass on the GPU hit 88°C despite pacing, with no valid output. No repeated identical trials.
 
 Added immutable effective plans, the single worker path, independent native groups, durable snapshots of partial hits, and validated vocal input references. The choices migration alters no stored values. Seven targeted tests passed including manual restart gating, cache eviction during pause, complete residual reconstruction, and vocal source protection. Next verify preview operation, real comparison and lifecycle tests.
+
+## Interface
+
+The dynamic mix dialog offers Dereverb with an explicit input selector for uploads and existing vocal results. Both mix dialogs expose the distinct presets and worker-supported precisions. Webpack production build, queue and Fission React tests, changed-file ESLint and TypeScript with the existing relaxed catch flag passed in the preview frontend image.

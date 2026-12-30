@@ -1,7 +1,7 @@
 import { partsFor } from '../../../models/PartId';
 import { DeformerOptions, defaultDeformer } from '../../../models/MusicParts';
 import axios from 'axios';
-import { InferencePrecision } from '../../../models/Separator';
+import { InferencePrecision, FissionOptions } from '../../../models/Separator';
 import * as React from 'react';
 import { Alert, Button, Modal } from 'react-bootstrap';
 import { DEFAULT_MODEL, DEFAULT_OUTPUT_FORMAT } from '../../../Constants';
@@ -24,6 +24,7 @@ interface State {
    */
   model: string;
   options: DeformerOptions;
+  fission?: FissionOptions;
   precision: InferencePrecision | undefined;
   /**
    * Random shifts parameter (Demucs).
@@ -53,6 +54,7 @@ class StaticMixModal extends React.Component<Props, State> {
     this.state = {
       model: DEFAULT_MODEL,
       options: defaultDeformer,
+      fission: undefined,
       precision: undefined,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
@@ -69,6 +71,7 @@ class StaticMixModal extends React.Component<Props, State> {
     this.setState({
       model: DEFAULT_MODEL,
       options: defaultDeformer,
+      fission: undefined,
       precision: undefined,
       randomShifts: 0,
       outputFormat: DEFAULT_OUTPUT_FORMAT,
@@ -107,11 +110,12 @@ class StaticMixModal extends React.Component<Props, State> {
       inference_precision: this.state.precision,
       separator: this.state.model,
       separator_args:
-        this.state.model === 'deformer'
+        this.state.fission ||
+        (this.state.model === 'deformer'
           ? this.state.options
           : {
               random_shifts: this.state.randomShifts,
-            },
+            }),
       bitrate: this.state.outputFormat,
       parts: this.state.selected,
     };
@@ -147,10 +151,10 @@ class StaticMixModal extends React.Component<Props, State> {
     }));
   };
 
-  handleModelChange = (newModel: string, options = defaultDeformer): void => {
+  handleModelChange = (newModel: string, options = defaultDeformer, fission?: FissionOptions): void => {
     const reset = newModel !== this.state.model || options.mode !== this.state.options.mode;
     const precision = newModel === this.state.model && !options.lowmem ? this.state.precision : undefined;
-    this.setState({ model: newModel, options, precision, selected: reset ? [] : this.state.selected });
+    this.setState({ model: newModel, options, fission, precision, selected: reset ? [] : this.state.selected });
     console.log('Model change:', newModel);
   };
 
@@ -174,7 +178,7 @@ class StaticMixModal extends React.Component<Props, State> {
     // Display error if all or no parts are checked
     const allChecked = selected.length === partsFor(model, options.mode).length;
     const noneChecked = selected.length === 0;
-    const slowCpuModel = model === 'deformer' || model.startsWith('bs_roformer');
+    const slowCpuModel = model === 'deformer' || model.startsWith('bs_roformer') || model.startsWith('stem_fission_');
 
     return (
       <Modal size="lg" show={show} onHide={!isCreating ? this.onHide : undefined} onExited={this.onExited}>

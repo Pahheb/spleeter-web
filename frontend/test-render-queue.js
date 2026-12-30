@@ -40,3 +40,27 @@ global.fetch = async (path, options) => {
 assert.rejects(sendAction('/api/render-queue/resume/', 'current'), /Queue changed/).then(() => {
   console.log('Render queue controls, recovery and stale activation checks passed');
 });
+
+require.extensions['.ts'] = require.extensions['.tsx'];
+const Fission = require('./src/components/SongTable/Form/FissionForm').default;
+const { partsFor } = require('./src/models/PartId');
+const { getMixModelPresentation } = require('./src/models/Separator');
+const form = (model, quality, track) => renderToStaticMarkup(React.createElement(Fission, {
+  model, track, selection: { quality: quality[0] },
+  capability: { quality, precisions: ['bf16', 'fp32'], default: 'bf16' },
+}));
+const small = form('stem_fission_small', ['medium', 'highest']);
+assert.match(small, /Highest/);
+assert.match(small, /BF16/);
+assert.doesNotMatch(small, /Dereverb|>High<|FP16/);
+assert.match(form('stem_fission_large', ['medium', 'high', 'highest']), />High</);
+const vocal = form('stem_fission_dereverb', ['medium', 'highest'], {
+  dynamic: [{ id: 'm', separator: 'deformer', status: 'Done', stem_urls: { vocals: 'v' }, extra_info: [] }],
+  static: [{ id: 'n', separator: 'htdemucs', status: 'Done', parts: ['vocals', 'bass'], extra_info: [] }],
+});
+assert.match(vocal, /isolated vocals/);
+assert.match(vocal, /dynamic\/m/);
+assert.doesNotMatch(vocal, /static\/n/);
+assert.deepStrictEqual(partsFor('stem_fission_dereverb'), ['dry_vocals', 'reverb']);
+assert.deepStrictEqual(getMixModelPresentation({separator:'stem_fission_small',extra_info:['256 kbps','Medium']}),
+  {label:'Stem Fission Small 4-stem',details:['MP3']});

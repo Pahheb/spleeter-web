@@ -1,4 +1,6 @@
 export const labels = {
+  dry_vocals: 'Dry vocals',
+  reverb: 'Reverb',
   vocals: 'Vocals',
   other: 'Other',
   drums: 'Drums',
@@ -32,6 +34,9 @@ export const nativeParts: PartId[] = [
 ];
 
 export function partsFor(model: string, mode = 4): PartId[] {
+  if (model === 'stem_fission_dereverb') {
+    return ['dry_vocals', 'reverb'];
+  }
   const parts: PartId[] = ['vocals', 'other', 'bass', 'drums'];
   if (model === 'deformer' && mode === 12) {
     return nativeParts;

@@ -1,10 +1,25 @@
 import { DeformerOptions } from './MusicParts';
 
-export type InferencePrecision = 'fp16' | 'fp32';
+export type InferencePrecision = 'fp16' | 'fp32' | 'bf16';
 
-export type SeparatorFamily = 'deformer' | 'spleeter' | 'd3net' | 'xumx' | 'demucs' | 'bs_roformer';
+export interface FissionOptions {
+  quality: 'medium' | 'high' | 'highest';
+  input?: string;
+}
+
+export interface FissionCapability {
+  default: InferencePrecision;
+  precisions: InferencePrecision[];
+  default_quality: FissionOptions['quality'];
+  quality: FissionOptions['quality'][];
+}
+
+export type SeparatorFamily = 'stem_fission' | 'deformer' | 'spleeter' | 'd3net' | 'xumx' | 'demucs' | 'bs_roformer';
 
 export type Separator =
+  | 'stem_fission_small'
+  | 'stem_fission_large'
+  | 'stem_fission_dereverb'
   | 'deformer'
   | 'spleeter'
   | 'spleeter_5stems'
@@ -35,6 +50,9 @@ export type Separator =
 
 // Map of separator IDs to labels
 export const separatorLabelMap = {
+  stem_fission_small: 'Stem Fission Small 4-stem',
+  stem_fission_large: 'Stem Fission Large 4-stem',
+  stem_fission_dereverb: 'Stem Fission Dereverb',
   deformer: 'DeFormer',
   spleeter: 'Spleeter',
   spleeter_5stems: 'Spleeter 5-stem',
@@ -110,6 +128,9 @@ export function getMixModelPresentation(mix: {
 }): { label: string; details: string[] } {
   const { separator, separator_args: options, extra_info: info } = mix;
   const label = separatorLabelMap[separator];
+  if (separator.startsWith('stem_fission_')) {
+    return { label, details: info.length ? [info[0].endsWith(' kbps') ? 'MP3' : info[0]] : [] };
+  }
   if (separator !== 'deformer') {
     return { label, details: info };
   }

@@ -14,18 +14,30 @@ import {
   LOSSY_OUTPUT_FORMATS,
   MAX_RANDOM_SHIFT,
 } from '../../../Constants';
-import { InferencePrecision, isDemucsOrTasnet, Separator, SeparatorFamily } from '../../../models/Separator';
+import { SongData } from '../../../models/SongData';
+import FissionForm from './FissionForm';
+import {
+  FissionOptions,
+  FissionCapability,
+  InferencePrecision,
+  isDemucsOrTasnet,
+  Separator,
+  SeparatorFamily,
+} from '../../../models/Separator';
 
 interface Props {
+  vocalTrack?: SongData;
   className: string;
   precision?: InferencePrecision;
   handlePrecisionChange: (precision: InferencePrecision) => void;
-  handleModelChange: (newModel: string, options?: DeformerOptions) => void;
+  handleModelChange: (newModel: string, options?: DeformerOptions, fission?: FissionOptions) => void;
   handleRandomShiftsChange: (newRandomShifts: number) => void;
   handleOutputFormatChange: (newOutputFormat: number) => void;
 }
 
 interface State {
+  fission: Partial<Record<Separator, FissionCapability>>;
+  selection?: FissionOptions;
   enabled: boolean;
   zfturbo: boolean;
   precision: Partial<Record<SeparatorFamily, { fp16: boolean; default: InferencePrecision }>>;
@@ -55,6 +67,7 @@ class SeparatorFormGroup extends React.Component<Props, State> {
   constructor(props: Props) {
     super(props);
     this.state = {
+      fission: {},
       enabled: false,
       zfturbo: false,
       precision: {},
@@ -109,6 +122,7 @@ class SeparatorFormGroup extends React.Component<Props, State> {
       .then(data => {
         if (!this.controller.signal.aborted) {
           this.setState({
+            fission: data.stem_fission || {},
             enabled: Boolean(data.deformer),
             zfturbo: Boolean(data.zfturbo),
             precision: data.precision || {},
@@ -131,7 +145,9 @@ class SeparatorFormGroup extends React.Component<Props, State> {
     this.setState({
       selectedModelFamily: modelFamily,
     });
-    if (modelFamily === 'deformer') {
+    if (modelFamily === 'stem_fission') {
+      this.selectFission('stem_fission_small');
+    } else if (modelFamily === 'deformer') {
       this.setState({ selectedModel: 'deformer' });
       this.changeOptions(this.state.options);
     } else if (modelFamily === 'spleeter') {
@@ -141,6 +157,16 @@ class SeparatorFormGroup extends React.Component<Props, State> {
     } else if (modelFamily === 'bs_roformer') {
       this.onModelSelectChange(DEFAULT_BS_ROFORMER_MODEL);
     }
+  };
+
+  selectFission = (model: Separator, options?: FissionOptions): void => {
+    const capability = this.state.fission[model];
+    if (!capability) {
+      return;
+    }
+    const selection = options || { quality: capability.default_quality };
+    this.setState({ selectedModel: model, selection });
+    this.props.handleModelChange(model, undefined, selection);
   };
 
   onModelSelectChange = (model: Separator): void => {
@@ -296,6 +322,11 @@ class SeparatorFormGroup extends React.Component<Props, State> {
                 name="family"
                 value={selectedModelFamily}
                 onChange={this.onModelFamilyChange}>
+                {this.state.fission.stem_fission_small && (
+                  <ToggleButton id="family-fission" variant="outline-secondary" value="stem_fission">
+                    Stem Fission
+                  </ToggleButton>
+                )}
                 {this.state.enabled && (
                   <ToggleButton id="family-deformer" variant="outline-secondary" value="deformer">
                     DeFormer
@@ -314,6 +345,17 @@ class SeparatorFormGroup extends React.Component<Props, State> {
             </Col>
           </Form.Row>
         </Form.Group>
+        {selectedModelFamily === 'stem_fission' && this.state.selection && (
+          <FissionForm
+            model={selectedModel}
+            selection={this.state.selection}
+            capability={this.state.fission[selectedModel]}
+            change={this.selectFission}
+            track={this.props.vocalTrack}
+            precision={this.props.precision}
+            changePrecision={this.props.handlePrecisionChange}
+          />
+        )}
         {selectedModelFamily === 'deformer' && (
           <div className="mt-3">
             <Form.Label htmlFor="checkpoint">Checkpoint</Form.Label>

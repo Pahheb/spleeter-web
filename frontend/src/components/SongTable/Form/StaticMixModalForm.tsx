@@ -1,6 +1,6 @@
 import { DeformerOptions } from '../../../models/MusicParts';
 import * as React from 'react';
-import { InferencePrecision } from '../../../models/Separator';
+import { InferencePrecision, FissionOptions } from '../../../models/Separator';
 import { Form } from 'react-bootstrap';
 import { partsFor, labels } from '../../../models/PartId';
 import { SongData } from '../../../models/SongData';
@@ -16,7 +16,7 @@ interface Props {
   mode: number;
   selected: string[];
   handleCheckboxChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
-  handleModelChange: (newModel: string, options?: DeformerOptions) => void;
+  handleModelChange: (newModel: string, options?: DeformerOptions, fission?: FissionOptions) => void;
   handleRandomShiftsChange: (newRandomShifts: number) => void;
   handleOutputFormatChange: (newOutputFormat: number) => void;
 }
@@ -33,7 +33,11 @@ class StaticMixModalForm extends React.Component<Props> {
             type="checkbox"
             name={key}
             checked={this.props.selected.includes(key)}
-            label={key === 'other' && this.props.model !== 'deformer' ? 'Accompaniment' : labels[key]}
+            label={
+              key === 'other' && this.props.model !== 'deformer' && !this.props.model.startsWith('stem_fission_')
+                ? 'Accompaniment'
+                : labels[key]
+            }
             onChange={handleCheckboxChange}
             className="capitalize"
           />
