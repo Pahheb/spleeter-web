@@ -56,7 +56,7 @@ def fingerprint(field):
         return hashlib.file_digest(handle, 'sha256').hexdigest()
 
 
-def worker_profile():
+def worker_profile(*, probe=False):
     # Allowlist only inference controls. Never copy credentials into a request or database.
     keys = ['STEM_FISSION_PACE', 'STEM_FISSION_DEVICE', 'SEPARATION_DEVICE', 'DEMUCS_SEGMENT_SIZE', 'SELECTIVE_DECODING',
             'BS_ROFORMER_ACCUMULATION_DEVICE', 'BS_ROFORMER_COMPILE', 'DEFORMER_LOW_MEMORY',
@@ -68,8 +68,10 @@ def worker_profile():
     env = {key: os.getenv(key, '') for key in keys}
     env['SEPARATION_DEVICE'] = env['SEPARATION_DEVICE'] or ('cpu' if settings.CPU_SEPARATION else 'cuda')
     env['SELECTIVE_DECODING'] = env['SELECTIVE_DECODING'] or '1'
-    from .job_precision import advertised
-    return dict(env=env, precision=advertised(settings.CPU_SEPARATION), fission=sf.worker_capabilities(), cache=bool(os.getenv('NATIVE_CACHE_DIR')))
+    from .job_precision import advertised, worker_choices
+    precision = (worker_choices if probe else advertised)(settings.CPU_SEPARATION)
+    return dict(env=env, precision=precision, fission=sf.worker_capabilities(),
+                cache=bool(os.getenv('NATIVE_CACHE_DIR')))
 
 
 def uses_accelerator(profile):

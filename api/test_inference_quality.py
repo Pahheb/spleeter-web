@@ -1,3 +1,6 @@
+import os
+from unittest import skipUnless
+from django.test import SimpleTestCase
 from django.test import TestCase, override_settings
 from django.core.files.base import ContentFile
 from rest_framework.test import APIClient
@@ -29,6 +32,13 @@ class QualityRequests(TestCase):
         self.assertEqual(response.status_code, status, response.content)
         if status == 201:
             return RenderJob.objects.get(id=response.json()['render']['id'])
+
+    def test_worker_arch_is_probed_outside_parent(self):
+        from unittest.mock import patch
+        from .job_precision import worker_choices
+        with patch.dict(os.environ, {'SEPARATION_DEVICE': 'rocm'}, clear=True), \
+                patch('subprocess.check_output', return_value='gfx1103'):
+            self.assertEqual(worker_choices(False)['deformer']['default'], 'fp16')
 
     def test_api_gates(self):
         for kind in ('static', 'dynamic'):
@@ -62,9 +72,6 @@ class QualityRequests(TestCase):
             self.assertEqual(iq.choices('deformer', 's')['default_overlap'], .25)
 
 
-import os
-from unittest import skipUnless
-from django.test import SimpleTestCase
 
 
 @skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires torch')
@@ -192,6 +199,22 @@ class DemucsRecovery(TestCase):
                 self.assertTrue(torch.equal(actual, expected), (shifts, fraction))
 
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, RENDER_CHECKPOINT_DIR=root):
+            from .separators import demucs_schedule
+            from pathlib import Path
+            from types import SimpleNamespace
+            source = Path(root) / 'test'
+            source.write_bytes(b'input')
+            adapter = SimpleNamespace(quality=quality, segment=None, device='cpu', model_name='htdemucs_ft',
+                                      session=None)
+            with patch.dict(os.environ, NATIVE_CACHE_DIR=root):
+                output = demucs_schedule.separate(adapter, bag, source, mix[0])
+                with patch.object(demucs_schedule, 'render', side_effect=AssertionError('cache miss')):
+                    hit = demucs_schedule.separate(adapter, bag, source, mix[0])
+                    self.assertTrue(torch.equal(output, hit))
+                for field, value in [('seed', 11), ('overlap', .25), ('shifts', 1)]:
+                    adapter.quality = dict(quality, **{field: value})
+                    demucs_schedule.separate(adapter, bag, source, mix[0])
+                self.assertEqual(len(list(Path(root).glob('native-v1/*.f32'))), 4)
             worker = uuid.uuid4()
             profile = dict(env={}, cache=False)
             rq.recover(worker, profile)
@@ -223,3 +246,24 @@ class DemucsRecovery(TestCase):
                 self.assertEqual(job.committed, stop)
             actual = render(bag, mix, config, 'cpu', None, Checkpoint(job.attempt))
             self.assertTrue(torch.equal(actual, expected))
+
+
+class CampaignTests(SimpleTestCase):
+    def test_scoring_and_pairs(self):
+        import numpy as np
+        from scripts.quality_campaign import score, paired, frontier
+        rng = np.random.default_rng(42)
+        signal = rng.normal(size=(2, 4000)).astype('float32')
+        zero = np.zeros_like(signal)
+        estimate = signal.copy()
+        estimate[:, 2000] += .125
+        metrics = score(signal, dict(a=estimate, b=signal * .01), dict(a=signal, b=zero), [2000], 500, 3500)
+        self.assertAlmostEqual(metrics['stems']['a']['boundary_step'], .125)
+        self.assertIsNone(metrics['stems']['b']['si_sdr_db'])
+        self.assertIsNone(metrics['stems']['b']['sdr_db'])
+        self.assertGreater(metrics['stems']['b']['estimate_rms'], 0)
+        rows = [dict(track='one', setting=k, report=dict(median_s=t), **metrics) for k, t in [('base', 10), ('fast', 7)]]
+        self.assertEqual(frontier(rows), ['fast'])
+        summary = paired(rows, 'base')['fast']
+        self.assertAlmostEqual(summary['warm_time_saved']['median'], .3)
+        self.assertEqual(summary['deltas']['a']['si_sdr_db']['median'], 0.)

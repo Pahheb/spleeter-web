@@ -31,3 +31,11 @@ The read-only DeFormer weight mount initially prevented the upstream lock. A pri
 ## Interface
 
 The shared static and dynamic form maps slider indices to capability values, restores valid defaults, exposes discrete Demucs shifts and separate Large passes, and keeps vocal input on reset. React controls and legacy preset fallback tests, changed-file ESLint and TypeScript with the existing relaxed catch flag passed in the Node 16 preview image.
+
+## Benchmark tools and worker validation
+
+Added manifest-driven matched campaigns, private prediction checksums, scoring on interior samples, paired deltas, bootstrap intervals and Pareto summaries. Added benchmark-only BS augmentation, fractional overlap and Large two-pass switches. The worker now probes actual FP16 capability in a short-lived child because ROCM_ARCH is a build argument in the slow image.
+
+All 99 worker tests passed with optional HIP, DeFormer, LowMem and Fission checks enabled. Django check and dry-run migration consistency passed. All six process-exit boundaries and concurrent claim, pause, resume and cancel checks passed. Built separate quality-v1 images from the existing preview runtime.
+
+Paced 16 s BS six-stem FP16 synthetic comparisons finished at 50%, 25% and 37.5%. Warm times were 50.968, 30.615 and 40.656 s respectively. No aligned musical truth. The synthetic guitar output changed substantially at 25%. Retain 50% and keep candidates private. Detailed measurements in the report. Raw outputs and guard traces remain under ../perfdata/quality.

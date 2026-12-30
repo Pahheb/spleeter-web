@@ -27,9 +27,28 @@ def family_for(separator):
     return None
 
 
-def advertised(legacy_cpu):
+def worker_choices(legacy_cpu):
+    # ROCM_ARCH is a build argument in the slow image. The API's environment
+    # cannot prove which device the worker actually sees.
+    import subprocess
+    import sys
+    arch = ''
+    if any(requested(name, legacy_cpu) in ('rocm', 'auto') for name in ('deformer', 'bs_roformer')):
+        try:
+            arch = subprocess.check_output([sys.executable, '-c', '''
+import torch
+from api.job_precision import supports_fp16
+if torch.version.hip and torch.cuda.is_available() and supports_fp16('rocm'):
+    print(torch.cuda.get_device_properties(0).gcnArchName.split(':')[0])
+'''], text=True, timeout=60).strip()
+        except (OSError, subprocess.SubprocessError):
+            LOG.exception('Worker precision probe failed')
+    return advertised(legacy_cpu, arch)
+
+
+def advertised(legacy_cpu, arch=None):
     """Report configured worker capabilities without initializing the API process's GPU."""
-    arch = os.getenv('ROCM_ARCH')
+    arch = os.getenv('ROCM_ARCH') if arch is None else arch
     result = {}
     for model in ('deformer', 'bs_roformer'):
         family = family_for(model)

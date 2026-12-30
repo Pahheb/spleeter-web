@@ -15,6 +15,7 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--precision', choices=['bf16', 'fp16', 'fp32'], default='bf16')
     parser.add_argument('--quality')
+    parser.add_argument('--passes', type=int, choices=[1, 2, 3], help='Private Large refinement trial')
     parser.add_argument('--rows', type=int)
     parser.add_argument('--bounded', action='store_true')
     parser.add_argument('--cool', action='store_true')
@@ -25,6 +26,8 @@ def main():
     parser.add_argument('--reference', type=Path)
     parser.add_argument('--truth', type=Path, help='Aligned source-rate stereo NPZ keyed by stem')
     args = parser.parse_args()
+    if args.passes and args.model != 'v1-Large':
+        parser.error('Only v1-Large has refinement embeddings')
     if args.truth and not args.reference:
         parser.error('--truth also requires a comparison reference')
     if args.runs < 1:
@@ -55,6 +58,8 @@ def main():
     start = stamp()
     model = stem_fission.StemSeparator.from_pretrained(
         args.model, quality=args.quality, device=device, dtype=dtype, stems=args.stems, weights_dir=folder)
+    if args.passes:
+        model.passes = args.passes
     print('load', stamp() - start, 'dtype', next(model.encoder.parameters()).dtype, flush=True)
     if args.rows:
         from api.separators.stem_fission_separator import limit_rows
@@ -73,7 +78,7 @@ def main():
     from api.separators.stem_fission_separator import paced
     from api.fission import schedule
     samples = (wave.size(-1) * 44100 + rate - 1) // rate
-    _, starts = schedule(samples, dict(length=352800, stride=352800 // model.overlap, extend=model.extend_edges))
+    padding, starts = schedule(samples, dict(length=352800, stride=352800 // model.overlap, extend=model.extend_edges))
     for run in range(args.runs):
         start = stamp()
         with paced() if args.cool and device == 'cuda' else nullcontext():
@@ -82,7 +87,7 @@ def main():
         seconds = stamp() - start
         arrays = {key: value.numpy() for key, value in result.items()}
         assert all(v.shape == (2, wave.size(-1)) and np.isfinite(v).all() for v in arrays.values())
-        print(json.dumps(dict(run=run, model=args.model, quality=args.quality or spec.default_quality,
+        print(json.dumps(dict(run=run, model=args.model, boundaries=[i - padding for i in starts], effective_passes=model.passes if args.model == 'v1-Large' else None, quality=args.quality or spec.default_quality,
                               precision=args.precision, cooled=args.cool, rows=args.rows, bounded=args.bounded,
                               windows=len(starts), per_window_s=seconds / len(starts), seconds=seconds, rtf=seconds * rate / wave.size(-1),
                               rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,

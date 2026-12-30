@@ -110,7 +110,7 @@ class Coordinator(bootsteps.StartStopStep):
                 if retry == 119:
                     raise
                 time.sleep(1)
-        profile = rq.worker_profile()
+        profile = rq.worker_profile(probe=True)
         # Guard the entire device, including auto placement. Pure CPU deployments
         # can retain their configured parallelism.
         capacity = 1 if rq.uses_accelerator(profile) else worker.concurrency

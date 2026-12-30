@@ -27,6 +27,10 @@ def main():
     parser.add_argument('--cool', action='store_true', help='Space GPU operations during thermal validation')
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--shifts', type=int, default=0)
+    parser.add_argument('--overlap', type=float, choices=[n / 8 for n in range(8)],
+                        help='Fraction of the window, independent of any upstream overlap divisor')
+    parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--tta', action='store_true', help='BS-only channel flip and polarity ensemble')
     parser.add_argument('--reference', type=Path, help='Compare with .npy on either device, create missing CPU reference')
     parser.add_argument('--save-output', type=Path, help='Write private raw outputs from either backend')
     parser.add_argument('--lowmem', action='store_true', help='Use optional ZFTurbo DeFormerLowMem')
@@ -129,6 +133,15 @@ def main():
             options['lowmem'] = True
         model_id = 'deformer'
     separator = get_separator(model_id, options, 0, not gpu)
+    if args.tta and not model_id.startswith('bs_roformer'):
+        parser.error('TTA requires BS-RoFormer')
+    if args.overlap is not None:
+        if model_id == 'deformer':
+            separator.args['overlap'] = options['overlap'] = args.overlap
+        elif model_id.startswith('bs_roformer'):
+            separator.overlap_fraction = args.overlap
+        else:
+            separator.overlap = args.overlap
     mode = getattr(separator, 'performance', None)
     if getattr(separator, 'compile', 'off') != 'off':
         parser.error('Unset BS_ROFORMER_COMPILE and use --compile for isolated measurements')
@@ -152,7 +165,8 @@ def main():
                        slice_elements=None if separator.zfturbo else separator.slice_elements)
     elif model_id.startswith('bs_roformer'):
         options.update(batch_size=int(separator.config.inference.batch_size),
-                       overlap=int(separator.config.inference.num_overlap),
+                       overlap=1 - separator.geometry()[1] / separator.geometry()[0],
+                       stride=separator.geometry()[1], length=separator.geometry()[0], tta=args.tta,
                        segment_frames=int(separator.config.inference.dim_t))
     else:
         options.update(segment=separator.segment, overlap=separator.overlap)
@@ -183,12 +197,16 @@ def main():
         return infer_once()
 
     def infer_once():
-        random.seed(0)
-        torch.manual_seed(0)
+        random.seed(args.seed)
+        torch.manual_seed(args.seed)
         if model_id == 'deformer':
             return list(separator.infer(model, wave, 44100, names).values())
         if model_id.startswith('bs_roformer'):
             values = separator.demix(wave.numpy(), model, names)
+            if args.tta:
+                flipped = separator.demix(wave.flip(0).numpy(), model, names)
+                inverted = separator.demix((-wave).numpy(), model, names)
+                values = {k: (v + flipped[k][::-1] - inverted[k]) / 3 for k, v in values.items()}
             if model_id == 'bs_roformer':
                 values = separator._get_output_stems(values)
             return [torch.from_numpy(x) for x in values.values()]
@@ -241,7 +259,23 @@ def main():
         summarize(compilation)
     duration = wave.size(-1) / 44100
     median = statistics.median(timings) if timings else None
-    report = dict(model=args.model, cooled=args.cool and gpu, options=options, runtime=torch.__version__, backend=device,
+    frames = wave.size(-1)
+    if model_id == 'deformer':
+        boundaries = model._window_starts(max(frames, model.cfg.segment_samples))
+    elif model_id.startswith('bs_roformer'):
+        length, stride, _ = separator.geometry()
+        margin = length - stride
+        pad = margin if frames > 2 * margin else 0
+        boundaries = [i - pad for i in range(0, frames + 2 * pad, stride)]
+    else:
+        from .separators.demucs_schedule import schedule
+        options['names'] = list(model.sources)
+        config = schedule(model, frames, dict(seed=args.seed, overlap=separator.overlap,
+                                               shifts=args.shifts), separator.segment)
+        boundaries = sorted({i - stream['trim'] for stream in config['streams']
+                             for i in range(0, stream['frames'], stream['stride'])})
+        options['streams'] = config['streams']
+    report = dict(boundaries=boundaries, model=args.model, seed=args.seed, cooled=args.cool and gpu, options=options, runtime=torch.__version__, backend=device,
                   gpu=torch.cuda.get_device_name() if gpu else None, precision=mode.precision.upper() if mode else 'FP32',
                   profile=profile, tuning=tuning, threads=torch.get_num_threads(), compilation=compilation,
                   windows=sum(windows) or None, batches=len(windows) or None,
