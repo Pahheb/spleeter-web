@@ -1,0 +1,9 @@
+# Render queue implementation log
+
+## Baseline
+
+Created feature/persistent-render-queue from a5c4d98, fast-forwarded to 7dd41d6 (precision UI, migration 0015). Independent checkout. Existing master and integration Nginx edits untouched. Only the precision preview on loopback port 18572 is a deployment target. Never run the production library launcher.
+
+Disposable offline CPU container passed Django check, migration consistency, 57 tests (19 optional skips). The existing Node 16 frontend image built the production bundle. The installed preview DeFormer inference file matches the inspected pinned source (SHA-256 1839de9bf862427d175b2c88853d9eaaec8729d169bf59d17fafb17dbee784d1).
+
+Work order: durable state and startup fence, incremental checkpoints, inference and publication, frontend, fault tests and preview, guarded measurements, documentation and fork-only push. Never start previous unfinished work until explicit Resume Queue. Stop hardware trials at 88 C GPU edge, 92 C Tctl or under 4 GiB available memory. Earlier DeFormer runs exceeded this limit.
