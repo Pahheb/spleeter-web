@@ -280,7 +280,11 @@ class ModelCapabilitiesView(APIView):
     def get(self, request):
         from .job_precision import advertised
 
-        return JsonResponse({'stem_fission': sf.capabilities(), 'precision': advertised(settings.CPU_SEPARATION),
+        from .inference_quality import capabilities
+        fission = sf.capabilities()
+        profile = RenderQueue.objects.filter(pk=1).values_list('profile', flat=True).first() or {}
+        return JsonResponse({'stem_fission': fission, 'quality': capabilities(fission),
+                             'precision': profile.get('precision') or advertised(settings.CPU_SEPARATION),
                              'deformer': settings.DEFORMER_ENABLED,
                              'zfturbo': settings.DEFORMER_ENABLED and settings.DEFORMER_ZFTURBO,
                              'overlap': settings.DEFORMER_OVERLAP})

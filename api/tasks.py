@@ -163,7 +163,7 @@ def create_mix(job):
     from .native_cache import digest
     mix = job.target
     spec = job.specification
-    if spec.get('version') != 1:
+    if spec.get('version') not in (1, 2):
         raise rq.Incompatible('Unsupported render configuration. Restore the matching worker version.')
     mix._render_job = job
     ext = output_format_to_ext(spec['bitrate'])

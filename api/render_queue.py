@@ -68,7 +68,8 @@ def worker_profile():
     env = {key: os.getenv(key, '') for key in keys}
     env['SEPARATION_DEVICE'] = env['SEPARATION_DEVICE'] or ('cpu' if settings.CPU_SEPARATION else 'cuda')
     env['SELECTIVE_DECODING'] = env['SELECTIVE_DECODING'] or '1'
-    return dict(env=env, fission=sf.worker_capabilities(), cache=bool(os.getenv('NATIVE_CACHE_DIR')))
+    from .job_precision import advertised
+    return dict(env=env, precision=advertised(settings.CPU_SEPARATION), fission=sf.worker_capabilities(), cache=bool(os.getenv('NATIVE_CACHE_DIR')))
 
 
 def uses_accelerator(profile):
@@ -97,6 +98,8 @@ def enqueue(mix, q, digest):
         spec['fission'] = sf.plan(mix.separator, mix.separator_args, spec['parts'] or mix.parts())
         spec['resolved_precision'] = (spec['profile']['fission'][0] if mix.inference_precision == 'auto'
                                       else mix.inference_precision)
+    from .inference_quality import freeze
+    freeze(spec)
     return Job.objects.create(source=mix.source_track, specification=spec, **{kind: mix})
 
 

@@ -36,7 +36,7 @@ def run_separation(mix, source, destination, parts=None):
         spec = render.specification
         job.update(separator=spec['separator'], args=spec['args'], bitrate=spec['bitrate'],
                    precision=spec.get('resolved_precision', spec['precision']), attempt=str(render.attempt), parent=os.getpid(),
-                   profile=spec['profile'])
+                   profile=spec['profile'], quality=spec.get('quality'))
     with tempfile.TemporaryDirectory() as tmp:
         # Wrappers which use pathlib cannot consume signed storage URLs.
         # Stage a private local input without sending credentials to the child.
@@ -129,6 +129,10 @@ def separate(job, precision_report=None):
     kwargs = {'performance': policy} if policy else {}
     model = get_separator(job['separator'], job['args'], job['bitrate'], device == 'cpu', **kwargs)
     policy = getattr(model, 'performance', None)
+    quality = job.get('quality')
+    if quality and policy and selection in ('fp16', 'bf16', 'fp32') and policy.precision != selection:
+        from .render_queue import Incompatible
+        raise Incompatible('Saved precision is unavailable on this worker.')
     if precision_report is not None:
         precision_report.write_text(policy.precision if policy else 'fp32')
     tuning = os.getenv('ROCM_TUNING_FILE')

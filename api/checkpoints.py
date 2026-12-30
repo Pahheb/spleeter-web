@@ -129,6 +129,8 @@ class Checkpoint:
         self.boundary()
         spec = self.job.specification
         self.identity['render'] = {k: spec[k] for k in ('kind', 'separator', 'args', 'parts', 'precision', 'bitrate')}
+        if spec.get('quality'):
+            self.identity['quality'] = spec['quality']
         if spec.get('source') and self.identity.get('source', spec['source']) != spec['source']:
             raise rq.Incompatible('Source audio changed. Restore it or explicitly restart.')
         if self.job.committed and not self.job.execution:

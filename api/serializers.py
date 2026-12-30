@@ -4,7 +4,7 @@ from django.db.models import Q
 from rest_framework import serializers
 from .models import *
 from .job_precision import AUTO, SELECTABLE, family_for
-from . import stems
+from . import stems, inference_quality
 from .validators import is_valid_youtube
 """
 This module defines Django serializers.
@@ -106,6 +106,10 @@ def validate_args(data):
         raise serializers.ValidationError({'separator': 'This separator is no longer available.'})
     if not isinstance(args, dict):
         raise serializers.ValidationError({'args': 'Expected a dictionary of model options.'})
+    try:
+        args = data['separator_args'] = inference_quality.validate(separator, args)
+    except ValueError as exc:
+        raise serializers.ValidationError({'args': str(exc)})
     if separator in sf.MODELS:
         capability = sf.capabilities().get(separator)
         if not capability:
@@ -123,16 +127,10 @@ def validate_args(data):
     if separator == stems.DEFORMER:
         if not settings.DEFORMER_ENABLED:
             raise serializers.ValidationError({'args': 'Enable the optional DeFormer worker first.'})
-        try:
-            if args.get('lowmem') and not settings.DEFORMER_ZFTURBO:
-                raise ValueError('ZFTurbo DeFormerLowMem is disabled on this server.')
-            data['separator_args'] = stems.deformer_args(args, settings.DEFORMER_OVERLAP)
-        except ValueError as exc:
-            raise serializers.ValidationError({'args': str(exc)})
-    elif separator in DEMUCS_FAMILY:
-        shifts = args.get('random_shifts')
-        if type(shifts) is not int or shifts < 0:
-            raise serializers.ValidationError({'args': 'Expected non-negative integer random_shifts.'})
+        if args.get('lowmem') and not settings.DEFORMER_ZFTURBO:
+            raise serializers.ValidationError({'args': 'ZFTurbo DeFormerLowMem is disabled on this server.'})
+        if args.get('lowmem') and data['inference_precision'] == 'fp16':
+            raise serializers.ValidationError({'inference_precision': 'LowMem requires FP32.'})
 
 
 def check_duplicate(model, data, fields):
@@ -149,6 +147,9 @@ def check_duplicate(model, data, fields):
             if not filters[part]:
                 filters.pop(part)
                 query = query.filter(Q(**{part: False}) | Q(**{part + '__isnull': True}))
+    if data['separator'] in (*BS_ROFORMER_FAMILY, SPLEETER, SPLEETER_PIANO) and not filters['separator_args']:
+        filters.pop('separator_args')
+        query = query.filter(Q(separator_args={}) | Q(separator_args={'random_shifts': 0}))
     if query.filter(**filters).exists():
         raise serializers.ValidationError('A mix with these options already exists or is queued.')
     return data
