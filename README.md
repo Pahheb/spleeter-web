@@ -11,7 +11,7 @@ To see old mixes and save new stems beside them, [use your original media folder
 
 For the optional features in this branch, [build the local checkout](docs/self-hosted.md). The guide covers an isolated preview, CPU and GPU startup, library migration and rollback. Choose [DeFormer](docs/deformer.md) for up to twelve stems or use the [ROCm worker](docs/rocm.md) with existing PyTorch models. Check the [Radeon 780M measurements](docs/benchmarks.md) before queuing a full song. See [fork maintenance](docs/maintenance.md) for branch updates and the two proposed contributions.
 
-See [inference tuning](docs/performance.md) for optional worker controls, exact native stem caching and [performance measurements](docs/performance-results.md). FP32 is the default.
+See [inference tuning](docs/performance.md) for optional worker controls, exact native stem caching and [performance measurements](docs/performance-results.md). Supported ROCm jobs default to optimized FP16. Reference FP32 is selectable per mix.
 
 **Supported models**:
 

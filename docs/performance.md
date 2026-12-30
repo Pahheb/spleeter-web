@@ -4,9 +4,11 @@ For the local cutover, rollback and interrupted-job procedures, see [deploying t
 
 ## Choosing a mode
 
-Start with the existing FP32 worker. For a static DeFormer or BS-RoFormer mix, it now decodes only the requested independent outputs. All outputs that contribute to a group still participate. For example, six-stem DeFormer Guitar needs both guitar slots. The complete encoder, joint separator and native window, sample rate, weights and overlap are unchanged. Set `SELECTIVE_DECODING=0` for full reference decoding. Dynamic separation always decodes every native output.
+New BS-RoFormer and Meta DeFormer jobs use **Optimized (FP16)** on the validated native gfx1103 ROCm worker. CPU, CUDA, other ROCm targets, ZFTurbo LowMem, Demucs and Spleeter use FP32. The result row reports the precision actually selected by the worker. If the worker falls back to CPU or lacks eligible FP16 support, the job uses FP32.
 
-Mixed precision is experimental and **opt-in**. For evaluated runs see [measurements](performance-results.md). There is no automatic conversion from FP32 to a lower precision. Settings apply to new jobs on the slow worker. They do not change the API, stored mix identity, filenames, recovery or the UI. An already completed mix stays as it was. Use separate private runs to compare different worker settings.
+Both mix creation forms offer **Reference (FP32)** when the configured worker supports both choices. FP32 gives greater numerical fidelity. Listening equivalence has not been established. The choice applies to that job and can change on the next job without restarting Docker. Existing mixes keep their original metadata, and historical rows with no recorded precision display no precision badge. New jobs store their selection (or automatic worker policy) and the resolved precision separately.
+
+On ROCm both precisions keep automatic attention dispatch and complex rotary embeddings by default. FP32 uses PyTorch SDPA, because the tiled FP32 prototype was slower, and skips compilation unless the worker is explicitly configured for the validated reference graph. Static mixes still decode only the requested independent outputs. The shared encoder, joint separator, native context and overlap stay the same. STFT, inverse STFT and overlap-add remain full precision.
 
 To try the performance settings, append `-f docker-compose.performance.yml` last, or set `SPL_PERFORMANCE=1` when using `scripts/local-compose` or `scripts/library`. The latter operates on your library. Use a **distinct preview project, data directory and image tag** for tests. The example below builds the checkout. It does not import an existing library.
 
@@ -22,22 +24,16 @@ scripts/local-compose rocm pull redis
 scripts/local-compose rocm up -d --no-build --pull never
 ```
 
-Open http://127.0.0.1:18552/ once the frontend has built and the API is ready. Choose the target and render node for your actual GPU. See [ROCm setup](rocm.md) and [DeFormer licensing and installation](deformer.md). On a machine with the supported worker and Triton, try the optional mixed path in that preview only.
+Open http://127.0.0.1:18552/ once the frontend has built and the API is ready. Choose the target and render node for your actual GPU. See [ROCm setup](rocm.md) and [DeFormer licensing and installation](deformer.md). For a single job, choose Reference (FP32) in the form. To make FP32 the deployment-wide default, set `DEFORMER_PRECISION=fp32` and `BS_ROFORMER_PRECISION=fp32`, then recreate the API and slow worker after draining jobs so the form reflects the new default. The FP16 option remains available on validated workers. Set both variables to `auto` to restore backend-based defaults.
 
-```bash
-export DEFORMER_PRECISION=fp16 DEFORMER_ATTENTION=auto DEFORMER_ROTARY=complex
-export BS_ROFORMER_PRECISION=fp16 BS_ROFORMER_ATTENTION=auto BS_ROFORMER_ROTARY=complex
-scripts/local-compose rocm up -d --no-build --pull never --no-deps celery-slow
-```
-
-To return to the reference, let active jobs finish, unset the six variables above and `BS_ROFORMER_COMPILE`, set `SELECTIVE_DECODING=0`, unset `NATIVE_CACHE_DIR` and `ROCM_TUNING_FILE` and repeat the worker command. To leave the preview stopped use `scripts/local-compose rocm stop`. Keep all volumes. Do not mix multiple builds or devices in one compilation cache.
+For original numerical comparisons, explicitly use reference rotary and attention, and disable selective decoding, compilation, native caching and external tuning. The benchmark CLI retains its reference defaults when tuning variables are unset.
 
 For the optional FP32 transformer mode, start with the reference worker in the preview and run the following. On a new volume, the measured startup penalty took about 13 BS windows to recover. Later jobs can reuse the compiled artifacts. The CPU and NVIDIA images have no requirement for this compiler.
 
 ```bash
 export BS_ROFORMER_COMPILE=transformer
 export BS_ROFORMER_PRECISION=fp32 BS_ROFORMER_ATTENTION=reference BS_ROFORMER_ROTARY=reference
-scripts/local-compose rocm up -d --no-build --pull never --no-deps celery-slow
+scripts/local-compose rocm up -d --no-build --pull never --no-deps api celery-slow
 ```
 
 Set `BS_ROFORMER_COMPILE=off` and repeat the same worker command to disable compilation. The optional overlay uses a separate volume for Inductor, Triton and MIOpen. Protect that volume as executable code. Keep separate projects for distinct worker builds. If a compiled job fails, check the compiler, free disk space, the device and the worker logs before retrying in eager mode.
@@ -52,7 +48,7 @@ Start with a short local clip. The four-second DeFormer-S test still took about 
 
 | Option | Scope and behavior |
 | --- | --- |
-| `DEFORMER_PRECISION`, `BS_ROFORMER_PRECISION` | `fp32` default, `bf16` or `fp16` for body autocast. DeFormer GPU BF16 uses Meta's own body context. STFT, complex mask application, inverse transforms and reconstruction stay in full precision. |
+| `DEFORMER_PRECISION`, `BS_ROFORMER_PRECISION` | `auto` defaults to FP16 on the validated ROCm policy and FP32 elsewhere. `fp32` or `fp16` set the deployment preference. Explicit job selections override the preference within supported hardware. BF16 is available in the offline benchmark and legacy worker configuration. |
 | `DEFORMER_ATTENTION`, `BS_ROFORMER_ATTENTION` | `reference` preserves math SDPA on HIP and native dispatch elsewhere. `native` uses PyTorch dispatch. `auto` prefers native fused kernels for eligible mixed ROCm layouts, then tries the tiled kernel. It keeps math available. Other devices and FP32 use native dispatch in auto. `math`, `flash`, `efficient`, `aotriton` and `ck` are strict probes. A preference for an AMD library does not prove which kernel executed. |
 | `tiled` attention | Explicit ROCm FP16/BF16 only. Requires the worker's Triton. All keys participate in a stable online softmax, using FP32 maxima, denominator, dot accumulation and output accumulator. Only dense 64-channel inference heads with default scaling, zero dropout and no mask qualify. Other calls take native math. Check the per-pass call and fallback counts. A compilation or GPU fault should be investigated, never hidden with a silent precision switch. |
 | `ROCM_TUNING_FILE` | Unset by default. Local trusted TunableOp CSV for FP32 BS and DeFormer on ROCm. Replays recorded algorithms only, with online search disabled. Missing or incompatible files produce an error. |
@@ -62,7 +58,7 @@ Start with a short local clip. The four-second DeFormer-S test still took about 
 | `DEFORMER_SLOTS_PER_DECODE` | ZFTurbo independent decoder group size, default 1. Never removes a shared slot. |
 | `DEFORMER_ATTENTION_ROWS` | Independent bottleneck sequences per call. Defaults to Meta's slicing or 4 for ZFTurbo. Meta's element cap still applies. |
 | `DEFORMER_MLP_ROWS` | Set a positive number of independent token positions. ZFTurbo otherwise derives this from its attention chunk. |
-| `DEFORMER_BATCH_SIZE`, `DEFORMER_LOWMEM_BATCH_SIZE`, `BS_ROFORMER_BATCH_SIZE` | Separate batch controls. Default 1 for both DeFormer variants and the checkpoint config for BS. Requires more than one window to matter. |
+| `DEFORMER_BATCH_SIZE`, `DEFORMER_LOWMEM_BATCH_SIZE`, `BS_ROFORMER_BATCH_SIZE` | Separate batch controls. Default 1 on the ROCm deployment and for both DeFormer variants. Requires more than one window to matter. |
 | `NATIVE_CACHE_DIR`, `NATIVE_CACHE_MIB` | Unset to disable. Set directory to `/var/cache/separation/stems` in the performance overlay for a private, persistent worker cache. Default capacity 4096 MiB. |
 
 ### Lossless cache

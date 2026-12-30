@@ -13,7 +13,7 @@ export LOCAL_TAG="optimized-$(git rev-parse --short HEAD)"
 export ROCM_ARCH=gfx1103 ROCM_RENDER_DEVICE=/dev/dri/renderD128
 export SEPARATION_DEVICE=rocm DEFORMER_ZFTURBO=1 SPL_PERFORMANCE=1
 export NGINX_PORT=127.0.0.1:80 NGINX_PORT_SSL=127.0.0.1:443
-export DEFORMER_PRECISION=fp32 BS_ROFORMER_PRECISION=fp32
+export DEFORMER_PRECISION=auto BS_ROFORMER_PRECISION=auto
 unset DEFORMER_ATTENTION BS_ROFORMER_ATTENTION DEFORMER_ROTARY BS_ROFORMER_ROTARY
 unset ROCM_TUNING_FILE BS_ROFORMER_COMPILE NATIVE_CACHE_DIR
 (
@@ -28,7 +28,7 @@ scripts/local-compose rocm build api celery-slow frontend nginx
 )
 ```
 
-Keep these exports for all later commands. Use the FP32 settings first. The same procedure works in a different checkout by setting its path and a unique project, port and image tag.
+Keep these exports for all later commands. Supported DeFormer and BS-RoFormer jobs default to FP16 on this Radeon worker. The same procedure works in a different checkout by setting its path and a unique project, port and image tag.
 
 ## Copy the library and switch
 
@@ -76,9 +76,11 @@ scripts/local-compose rocm ps
 )
 ```
 
-Play a saved result and then create a short six-stem separation. If you choose the experimental mixed-precision mode later, drain the worker before applying settings from [the performance guide](performance.md). The new project owns a frozen copy of the old library plus any new work created after cutover.
+Play a saved result and then create a short six-stem separation. Select Reference (FP32) in either mix form when you want FP32 for that job. See [the performance guide](performance.md) for deployment-wide overrides. The new project owns a frozen copy of the old library plus any new work created after cutover.
 
 ## Interrupted jobs and rollback
+
+The `integration-before-performance` tag identifies the source baseline. Use the retained original project for operational rollback. It has its own database at the old schema version.
 
 After an abrupt shutdown, interrupted separations can remain marked In Progress. Drain and stop **all** separation workers connected to this database before updating their status. Run with only the command name first to see the count. The update preserves files, source tracks, completed mixes and queued jobs. Delete only the failed separation record in the UI when you are ready to submit it again.
 
