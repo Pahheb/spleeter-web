@@ -31,6 +31,12 @@ def run_separation(mix, source, destination, parts=None):
     job = dict(separator=mix.separator, args=mix.separator_args, bitrate=mix.bitrate,
                source=str(source), destination=str(destination), parts=parts,
                precision=getattr(mix, 'inference_precision', ''))
+    render = getattr(mix, '_render_job', None)
+    if render:
+        spec = render.specification
+        job.update(separator=spec['separator'], args=spec['args'], bitrate=spec['bitrate'],
+                   precision=spec['precision'], attempt=str(render.attempt), parent=os.getpid(),
+                   profile=spec['profile'])
     with tempfile.TemporaryDirectory() as tmp:
         # Wrappers which use pathlib cannot consume signed storage URLs.
         # Stage a private local input without sending credentials to the child.
@@ -57,14 +63,29 @@ def run_separation(mix, source, destination, parts=None):
                     effective_precision=effective)
                 precision_recorded = True
 
+        env = os.environ.copy()
+        if render:
+            for key, value in job['profile']['env'].items():
+                if value:
+                    env[key] = value
+                else:
+                    env.pop(key, None)
+            if not job['profile']['cache']:
+                env.pop('NATIVE_CACHE_DIR', None)
         process = subprocess.Popen([sys.executable, '-m', 'api.inference', str(request)],
-                                   start_new_session=True)
+                                   start_new_session=True, env=env)
         try:
             while True:
                 try:
-                    code = process.wait(timeout=2)
+                    code = process.wait(timeout=0.5 if render else 2)
                     break
                 except subprocess.TimeoutExpired:
+                    if render:
+                        from .models import RenderJob
+                        from .render_queue import Interrupted
+                        state = RenderJob.objects.filter(attempt=render.attempt).values_list('status', flat=True).first()
+                        if state != RenderJob.RUNNING and not (state == RenderJob.PAUSING and render.resumable):
+                            raise Interrupted()
                     # Celery revoke is a broadcast. A missed notification must
                     # not leave a deleted job occupying the accelerator.
                     if not type(mix).objects.filter(pk=mix.pk).exists():
@@ -74,6 +95,15 @@ def run_separation(mix, source, destination, parts=None):
             stop_process(process)
             raise
         record_precision()
+        if code and render:
+            from .render_queue import Interrupted, Incompatible, WorkerLost
+            if code == 40:
+                raise Interrupted()
+            if code < 0:
+                raise WorkerLost()
+            if code in (41, 42):
+                message = request.with_suffix('.error').read_text()
+                raise (Incompatible if code == 41 else OSError)(message)
         if code:
             error = request.with_suffix('.error')
             if error.exists():
@@ -103,6 +133,10 @@ def separate(job, precision_report=None):
     if device == 'rocm' and tuning and policy and policy.precision == 'fp32':
         from .tuning import replay_tuning
         replay_tuning(tuning)
+    if job.get('attempt') and policy:
+        from .checkpoints import Checkpoint
+        model.session = Checkpoint(job['attempt'])
+        model.session.boundary()
     logging.warning('Separating model=%s requested=%s backend=%s precision=%s attention=%s rotary=%s',
                     job['separator'], choice, device, policy.precision.upper() if policy else 'FP32',
                     policy.attention if policy else 'default', policy.rotary if policy else 'default')
@@ -127,8 +161,21 @@ if __name__ == '__main__':
     import django
     request = Path(sys.argv[1])
     try:
+        job = json.loads(request.read_text())
+        if job.get('parent') and sys.platform == 'linux':
+            import ctypes
+            # Kill a detached inference child if its pool process disappears.
+            if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != job['parent']:
+                sys.exit(40)
         django.setup()
-        separate(json.loads(request.read_text()), request.with_suffix('.precision'))
+        separate(job, request.with_suffix('.precision'))
     except Exception as exc:
         request.with_suffix('.error').write_text(f'{type(exc).__name__}: {str(exc)[:500]}')
+        from .render_queue import Interrupted, Incompatible
+        if isinstance(exc, Interrupted):
+            sys.exit(40)
+        if isinstance(exc, Incompatible):
+            sys.exit(41)
+        if isinstance(exc, OSError):
+            sys.exit(42)
         raise

@@ -21,7 +21,7 @@ def enabled(policy):
     return bool(os.getenv('NATIVE_CACHE_DIR')) and policy.precision == 'fp32'
 
 
-def identity(source, wave, device, model, options, files):
+def identity(source, wave, device, model, options, files, *, geometry=None, evidence=None):
     from importlib.metadata import version
     import numpy as np
     import torch
@@ -50,7 +50,20 @@ def identity(source, wave, device, model, options, files):
                 torch=torch.__version__, threads=torch.get_num_threads(),
                 device=device, gpu=gpu.name if gpu else None,
                 hip=torch.version.hip, cuda=torch.version.cuda)
-    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    def key(item):
+        return hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+
+    if geometry is None:
+        return key(data)
+    # The 0015 adapters already included DeFormer overlap and the complete BS
+    # YAML checksum. Read old entries only for that same algorithm and inputs.
+    old = {'deformer': '8fbc3ba41ab94ea88246deae37dd00b17788bb6c1d720986f356ccb40c882177',
+           'bs_roformer': 'de28a4fd907982a9ed935d89cba23802e377bff55cd03dcbf8b4ccffb6aed735'}
+    legacy = key(dict(data, files=[old[model], *data['files'][1:]])) if geometry.get('algorithm') == 1 else None
+    data['geometry'] = geometry
+    if evidence is not None:
+        evidence.update(json.loads(json.dumps(data)))
+    return key(data), legacy
 
 
 class NativeCache:
@@ -120,10 +133,16 @@ class NativeCache:
                     handle.flush()
                     os.fsync(handle.fileno())
                     staging.replace(self.root / f'{key}-{sha.hexdigest()}.f32')
+                    if os.name == 'posix':
+                        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
                 finally:
                     staging.unlink(missing_ok=True)
 
-    def get(self, key, names, frames, compute):
+    def get(self, key, names, frames, compute, legacy=None):
         from filelock import FileLock
         size = len(names) * 2 * frames * 4
         if size > self.limit:
@@ -134,6 +153,8 @@ class NativeCache:
         # eviction lock through inference. Different keys can compute in parallel.
         with FileLock(self.root / f'{key[:2]}.lock'):
             outputs = self._read(key, names, frames, size)
+            if outputs is None and legacy:
+                outputs = self._read(legacy, names, frames, size)
             if outputs is not None:
                 LOG.info('Native FP32 cache hit')
                 return outputs
@@ -161,7 +182,8 @@ def cached(key, names, frames, compute):
         return compute()
 
     try:
-        return cache.get(key, names, frames, once)
+        current, legacy = key if isinstance(key, tuple) else (key, None)
+        return cache.get(current, names, frames, once, legacy)
     except OSError:
         if started:
             raise

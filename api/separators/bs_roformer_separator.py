@@ -88,6 +88,8 @@ def load_config(config_path):
 class BSRoformerSeparator:
     """Performs source separation using BS-RoFormer model."""
     
+    session = None
+
     # Stem order from the model config (training.instruments)
     # The model outputs 6 stems: bass, drums, other, vocals, guitar, piano
     # We can output 4, 5, or 6 stems depending on stem_mode
@@ -256,13 +258,9 @@ class BSRoformerSeparator:
             raise ValueError('Expected distinct BS-RoFormer sources')
         indices = [native.index(name) for name in instruments] if instruments != native else None
         
-        # Calculate total number of segments for progress bar
-        total_segments = 0
-        pos = 0
-        while pos < mix_tensor.shape[1]:
-            total_segments += 1
-            pos += step
-        
+        starts = list(range(0, mix_tensor.shape[1], step))
+        total_segments = len(starts)
+
         with torch.inference_mode(), self.performance.kernels(device):
             req_shape = (S,) + tuple(mix_tensor.shape)
             result = torch.zeros(req_shape, dtype=torch.float32, device=accumulator)
@@ -270,8 +268,14 @@ class BSRoformerSeparator:
             batch_data = []
             batch_locations = []
             
-            i = 0
-            with tqdm(total=total_segments, desc='Separating', unit='segment', ncols=120) as pbar:
+            done = 0
+            if self.session:
+                done = self.session.begin(result, counter, names=instruments, starts=starts,
+                                          batch=batch_size, length=C, input_frames=length_init,
+                                          rate=self.sample_rate, overlap=N, fade=fade_size,
+                                          blend='linear', accumulator=accumulator)
+            i = starts[done] if done < total_segments else mix_tensor.shape[1]
+            with tqdm(total=total_segments, initial=done, desc='Separating', unit='segment', ncols=120) as pbar:
                 while i < mix_tensor.shape[1]:
                     part = mix_tensor[:, i:i + C].to(device)
                     length = part.shape[-1]
@@ -287,6 +291,8 @@ class BSRoformerSeparator:
                     
                     # Process in batches
                     if len(batch_data) >= batch_size or (i >= mix_tensor.shape[1]):
+                        if self.session:
+                            self.session.boundary()
                         arr = torch.stack(batch_data, dim=0)
                         with self.performance.autocast(device):
                             prediction = model(arr) if indices is None else model(arr, stem_indices=indices)
@@ -304,6 +310,9 @@ class BSRoformerSeparator:
                             result[..., start:start + l] += x[j][..., :l] * window[..., :l]
                             counter[..., start:start + l] += window[..., :l]
                         
+                        done += len(batch_data)
+                        if self.session:
+                            self.session.commit(result, counter, done)
                         # Update progress bar
                         pbar.update(len(batch_data))
                         batch_data = []
@@ -357,7 +366,8 @@ class BSRoformerSeparator:
     def _sources(self, input_path, names=None):
         waveform, _ = self.audio_adapter.load(str(input_path), sample_rate=self.sample_rate)
         mix = waveform.T
-        if not native_cache.enabled(self.performance):
+        cache = native_cache.enabled(self.performance)
+        if not cache and not self.session:
             return self.demix(mix, self.get_model(), names)
         self._prepare()
         folder = Path(__file__).parent / 'bs_roformer'
@@ -367,7 +377,15 @@ class BSRoformerSeparator:
         config = dict(rate=self.sample_rate, policy=vars(self.performance), compilation=self.compile,
                       batch=self.config.inference.batch_size,
                       accumulation=os.getenv('BS_ROFORMER_ACCUMULATION_DEVICE'))
-        key = native_cache.identity(input_path, mix, self.device, 'bs_roformer', config, files)
+        length = self.config.model.stft_hop_length * (self.config.inference.dim_t - 1)
+        geometry = dict(algorithm=1, length=length, overlap=self.config.inference.num_overlap,
+                        fade=length // 10, blend='linear', native=list(self.config.training.instruments))
+        key = native_cache.identity(input_path, mix, self.device, 'bs_roformer', config, files,
+                                    geometry=geometry, evidence=self.session.identity if self.session else None)
+        if self.session:
+            self.session.verify()
+        if not cache:
+            return self.demix(mix, self.get_model(), names)
         return native_cache.cached(key, self.STEM_NAMES, mix.shape[-1], lambda: self.demix(mix, self.get_model()))
 
     def create_static_mix(self, parts: Dict[str, bool], input_path: str, output_path: Path):
@@ -389,6 +407,8 @@ class BSRoformerSeparator:
             torch.cuda.empty_cache()
 
         # Combine selected parts
+        if self.session:
+            self.session.boundary()
         final_source = None
         for stem_name, include in parts.items():
             if not include:
@@ -425,6 +445,8 @@ class BSRoformerSeparator:
         
         # Export all stems
         for stem_name, source in output_sources.items():
+            if self.session:
+                self.session.boundary()
             # Convert to (samples, channels) for saving
             source_transposed = source.T
             filename = f'{stem_name}.{self.audio_format}'

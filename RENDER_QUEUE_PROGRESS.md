@@ -19,3 +19,7 @@ The slow worker starts its coordinator before the consumer, and an isolated Cele
 ## Incremental persistence
 
 Implemented FP32 prefix and tail checkpoints. Four CPU tensor tests passed covering six interrupted publication points, no-space handling, corruption, compatibility, multiple restores, exact samples and normalization. Only the current batch writes its sample span. Startup validates committed files and cleans orphans. Next integrate the two real inference paths.
+
+## Separation loops
+
+Both inference adapters now restore unnormalized samples and weights with exact original window arithmetic. The CPU audio suite passed 66 checks (two HIP skips). The expanded six-check checkpoint suite passed, including two interruptions per real loop with exact sample equality for a small DeFormer network at 48 kHz and 0.3 overlap, and BS selective mocked forward with overlap factor three and batch two. Preserved precision, compilation, cache and selective decoding paths. Hardware tests pending.

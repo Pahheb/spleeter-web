@@ -96,6 +96,11 @@ class Checkpoint:
         self.identity = {}
         self.state = {}
 
+    def verify(self):
+        self.boundary()
+        if self.job.execution and self.job.execution.get('identity') != self.identity:
+            raise rq.Incompatible('Source, weights or execution settings changed. Restore them or restart.')
+
     def boundary(self):
         if not Job.objects.filter(pk=self.job.pk, attempt=self.attempt, status=Job.RUNNING).exists():
             raise rq.Interrupted()

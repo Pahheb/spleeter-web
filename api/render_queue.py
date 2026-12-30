@@ -23,6 +23,10 @@ class Interrupted(Exception):
     pass
 
 
+class WorkerLost(Exception):
+    pass
+
+
 class Incompatible(Exception):
     pass
 

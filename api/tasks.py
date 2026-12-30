@@ -194,7 +194,7 @@ def render(job_id, generation, token):
             create_mix(job)
         except rq.Interrupted:
             rq.finish_attempt(job.attempt)
-        except SoftTimeLimitExceeded:
+        except (SoftTimeLimitExceeded, rq.WorkerLost):
             rq.finish_attempt(job.attempt, interrupted=True)
         except Exception as error:
             traceback.print_exc()

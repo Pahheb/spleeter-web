@@ -1,3 +1,4 @@
+import numpy as np
 import os
 from tempfile import TemporaryDirectory
 import uuid
@@ -77,3 +78,66 @@ class CheckpointTests(TransactionTestCase):
             with self.assertRaises(OSError):
                 self.store.commit(self.result, self.weights, 2)
         self.assertEqual(self.restore(), 1)
+
+    def exercise(self, render, reference):
+        job = self.job
+        job.batches.all().delete()
+        type(job).objects.filter(pk=job.pk).update(execution={}, committed=0, total=0)
+        commits = []
+        for _ in range(2):
+            session = cp.Checkpoint(job.attempt)
+            write = session.commit
+
+            def pause(acc, norm, count):
+                commits.append(count)
+                rq.control(job.id, 'pause')
+                write(acc, norm, count)
+
+            session.commit = pause
+            with self.assertRaises(rq.Interrupted):
+                render(session)
+            rq.finish_attempt(job.attempt)
+            rq.control(job.id, 'resume')
+            job = rq.claim(self.worker, *rq.reserve(self.worker, 1))
+        actual = render(cp.Checkpoint(job.attempt))
+        job.refresh_from_db()
+        self.assertEqual(list(job.batches.values_list('next_window', flat=True))[:2], commits)
+        self.assertEqual(job.committed, job.total)
+        self.assertEqual(list(actual), list(reference))
+        for name in actual:
+            np.testing.assert_array_equal(actual[name], reference[name])
+
+    def test_bs_real_loop(self):
+        from types import SimpleNamespace
+        from .separators.bs_roformer_separator import BSRoformerSeparator
+        adapter = BSRoformerSeparator(cpu_separation=True)
+        adapter.config = SimpleNamespace(
+            model=SimpleNamespace(stereo=True, stft_hop_length=4),
+            inference=SimpleNamespace(dim_t=9, num_overlap=3, batch_size=2),
+            training=SimpleNamespace(instruments=['vocals', 'other']))
+        wave = np.random.default_rng(42).standard_normal((2, 101)).astype('float32')
+
+        def render(session):
+            adapter.session = session
+            return adapter.demix(wave, lambda x, stem_indices: x[:, None] ** 2, ['other'])
+
+        self.exercise(render, render(None))
+
+    @skipUnless(os.getenv('DEFORMER_AUDIO_TESTS') == '1', 'requires DeFormer')
+    def test_deformer_real_loop(self):
+        import torch
+        from deformer import Separator
+        from deformer.model import DeFormer, DeFormerConfig
+        from .separators.deformer_separator import DeformerSeparator
+        torch.manual_seed(8)
+        cfg = DeFormerConfig(segment_samples=44100, dims=[4, 16, 32], slot_width=32, n_demix_layers=1)
+        engine = Separator(DeFormer(cfg).eval(), overlap=.3, batch_size=1)
+        wave = torch.randn(1, 96013)
+        adapter = DeformerSeparator(dict(lowmem=False), 'cpu', 0)
+        adapter.slice_elements = 20000
+
+        def render(session):
+            adapter.session = session
+            return adapter.infer(engine, wave, 48000, ('drums', 'piano'))
+
+        self.exercise(render, render(None))

@@ -202,7 +202,40 @@ def chunk_bottleneck(net, rows, mlp_tokens, zfturbo):
                 net._bottleneck = previous_bottleneck
 
 
+def checkpointed_separator(separator, session):
+    """Keep the upstream I/O and resampling. Only take over the batch loop."""
+    import torch
+    from deformer import Separator
+
+    class Resumable(Separator):
+        def separate_tensor(self, wav):
+            length = self.cfg.segment_samples
+            frames = wav.shape[-1]
+            wave = torch.nn.functional.pad(wav.float().cpu(), (0, max(0, length - frames)))
+            starts = self._window_starts(wave.shape[-1])
+            weight = torch.hann_window(length, periodic=True).clamp_min(1e-2)
+            result = torch.zeros(len(self.cfg.sources), *wave.shape, dtype=torch.float32)
+            counter = torch.zeros(wave.shape[-1], dtype=torch.float32)
+            first = session.begin(result, counter, names=list(self.cfg.sources), starts=starts,
+                                  batch=self.batch_size, length=length, input_frames=frames,
+                                  rate=self.cfg.sample_rate, overlap=self.overlap, blend='hann-periodic-0.01')
+            for index in range(first, len(starts), self.batch_size):
+                session.boundary()
+                batch = starts[index:index + self.batch_size]
+                chunks = torch.stack([wave[:, start:start + length] for start in batch]).to(self.device)
+                estimates = self.model(chunks).float().cpu()
+                for start, estimate in zip(batch, estimates):
+                    result[..., start:start + length] += estimate * weight
+                    counter[start:start + length] += weight
+                session.commit(result, counter, index + len(batch))
+            return (result / counter.clamp_min(1e-8))[..., :frames]
+
+    return Resumable(separator.model, overlap=separator.overlap, batch_size=separator.batch_size)
+
+
 class DeformerSeparator:
+    session = None
+
     def __init__(self, args, device, bitrate, performance=None):
         self.args = args
         self.device = device
@@ -252,6 +285,8 @@ class DeformerSeparator:
     def infer(self, model, wave, rate, names=NATIVE):
         import torch
         from deformer.low_memory import low_memory
+        if self.session:
+            model = checkpointed_separator(model, self.session)
         sliced = self.low != '0' and not self.zfturbo
         slices = low_memory(model.model, self.slice_elements) if sliced else nullcontext()
         with torch.inference_mode(), selected_decoder(model, names), slices, self.performance.kernels(self.device):
@@ -272,7 +307,8 @@ class DeformerSeparator:
             mapping = {'mix': names}
         required = tuple(name for group in mapping.values() for name in group)
         selected = required if parts is not None and os.getenv('SELECTIVE_DECODING', '1') == '1' else NATIVE
-        if native_cache.enabled(self.performance):
+        cache = native_cache.enabled(self.performance)
+        if self.session or cache:
             from deformer import inference
             from deformer.model import deformer
             package = Path(deformer.__file__).parent
@@ -285,11 +321,19 @@ class DeformerSeparator:
                           batch=self.batch, low=self.low, zfturbo=self.zfturbo, policy=vars(self.performance),
                           settings={key: os.getenv(key) for key in ('DEFORMER_SLICE_ELEMENTS',
                                     'DEFORMER_SLOTS_PER_DECODE', 'DEFORMER_ATTENTION_ROWS', 'DEFORMER_MLP_ROWS')})
-            key = native_cache.identity(source, wave, self.device, 'deformer', config, files)
+            geometry = dict(algorithm=1, length=176400, rate=44100, blend='hann-periodic-0.01',
+                            overlap=self.args['overlap'], native=list(NATIVE))
+            key = native_cache.identity(source, wave, self.device, 'deformer', config, files,
+                                        geometry=geometry, evidence=self.session.identity if self.session else None)
+            if self.session:
+                self.session.verify()
+        if cache:
             values = native_cache.cached(key, NATIVE, wave.size(-1), lambda: self.infer(self.load(), wave, rate))
             sources = {name: torch.as_tensor(value) for name, value in values.items()}
         else:
             sources = self.infer(self.load(), wave, rate, selected)
+        if self.session:
+            self.session.boundary()
         # One gain for the whole export, only when a bounded codec would clip.
         peak = 0.0
         for names in mapping.values():
@@ -302,6 +346,8 @@ class DeformerSeparator:
         if scale > 1:
             LOG.warning('Applying common gain %.8f to avoid clipping in %s', 1 / scale, ext)
         for part, names in mapping.items():
+            if self.session:
+                self.session.boundary()
             path = Path(destination) if parts is not None else Path(destination, f'{part}.{ext}')
             out = combine(sources, names)
             if scale > 1:
