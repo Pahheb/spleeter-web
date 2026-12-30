@@ -23,3 +23,9 @@ Added immutable effective plans, the single worker path, independent native grou
 ## Interface
 
 The dynamic mix dialog offers Dereverb with an explicit input selector for uploads and existing vocal results. Both mix dialogs expose the distinct presets and worker-supported precisions. Webpack production build, queue and Fission React tests, changed-file ESLint and TypeScript with the existing relaxed catch flag passed in the preview frontend image.
+
+## Bounded memory and preview
+
+Bounded only independent SDPA batches, axial batches, spectral frames and stride-one 3x3 convolution tiles with a one-frame halo. Small CPU operator checks compare real initialized upstream blocks to their tiled evaluations including attention bias. Nine targeted tests passed, including WAV, MP3 and FLAC publication and Dereverb ZIP. Added optional ROCm operator pacing to the worker. Large BF16 Medium bass completed in 123.089 s on the guarded 4 s synthetic trial with benchmark cooling, 2,897,377,792 bytes allocated, 66°C peak GPU. The larger one-pass model remains costly.
+
+CPU, CUDA and ROCm Compose configurations resolved. Built preview images with tag fission-v1. Backed up preview DB and media and captured hashes. Deployed on 18572, preserving DeFormer and BS FP16 and advertising BF16 and FP32 for Stem Fission. Stopped the preview worker after 1/2 Small windows. On restart confirmed interrupted 50%, waiting job, manual pause, in order. No dispatch before explicit queue activation.

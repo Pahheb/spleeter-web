@@ -114,12 +114,46 @@ def limit_rows(model, tokens=8192):
             return torch.cat([forward(piece, *args) for piece in x.split(rows, dim=axis)], dim=axis)
         return run
 
+    def convolution(forward):
+        def run(x):
+            # All separator Conv2d layers use stride one, kernel 3 and padding 1.
+            # Include a one-frame halo so interior output never sees tile-edge padding.
+            size = x.size(2)
+            result = []
+            for start in range(0, size, 32):
+                left = max(0, start - 1)
+                stop = min(size, start + 32)
+                y = forward(x[:, :, left:stop + 1])
+                result.append(y[:, :, start-left:stop-left])
+            return torch.cat(result, dim=2)
+        return run
+
     for network in model.separators.values():
         for layer in network.modules():
             if isinstance(layer, SpectralAttention):
                 layer.forward = sliced(layer.forward, 1)
             elif isinstance(layer, TransformerBlock):
                 layer.forward = sliced(layer.forward, 0)
+            elif (isinstance(layer, torch.nn.Conv2d) and layer.kernel_size == (3, 3)
+                  and layer.padding == layer.dilation == layer.stride == (1, 1)):
+                layer.forward = convolution(layer.forward)
+
+
+def paced():
+    """Optional operator spacing on thermally constrained, shared-memory GPUs."""
+    import time
+    import torch
+
+    class Pace(torch.overrides.TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            begin = time.monotonic()
+            result = func(*args, **(kwargs or {}))
+            torch.cuda.synchronize()
+            elapsed = time.monotonic() - begin
+            if elapsed > .002:
+                time.sleep(min(.45, elapsed * 2))
+            return result
+    return Pace()
 
 
 def load(config, missing, device, precision, boundary):
@@ -264,8 +298,10 @@ class FissionSeparator:
                 checkpointed(model, dict(config, pins=pins), session)
             if rows:
                 limit_rows(model, rows)
-            with bounded_attention(2**24) if hip else nullcontext():
-                outputs = model.separate(wave, rate)
+            cool = hip and os.getenv('STEM_FISSION_PACE') == '1'
+            with paced() if cool else nullcontext():
+                with bounded_attention(2**24) if hip else nullcontext():
+                    outputs = model.separate(wave, rate)
             del model
             self.boundary()
             if set(outputs) != set(missing) or any(t.shape != (2, frames) or t.dtype != torch.float32

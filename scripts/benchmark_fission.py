@@ -65,18 +65,10 @@ def main():
                     layer.register_forward_hook(pace)
     from contextlib import nullcontext
     from api.separators.stem_fission_separator import bounded_attention
-    if args.cool and device == 'cuda':
-        class Pace(torch.overrides.TorchFunctionMode):
-            def __torch_function__(self, func, types, args=(), kwargs=None):
-                start = stamp()
-                out = func(*args, **(kwargs or {}))
-                elapsed = stamp() - start
-                if elapsed > .005:
-                    time.sleep(min(.45, elapsed * 1.5))
-                return out
+    from api.separators.stem_fission_separator import paced
     for run in range(args.runs):
         start = stamp()
-        with Pace() if args.cool and device == 'cuda' else nullcontext():
+        with paced() if args.cool and device == 'cuda' else nullcontext():
             with bounded_attention(2**24) if args.bounded else nullcontext():
                 result = model.separate(wave, rate)
         seconds = stamp() - start

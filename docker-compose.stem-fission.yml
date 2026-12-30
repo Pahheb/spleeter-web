@@ -11,6 +11,7 @@ services:
         INSTALL_STEM_FISSION: "1"
     environment:
       <<: *fission
+      STEM_FISSION_PACE: ${STEM_FISSION_PACE:-0}
       STEM_FISSION_OFFLINE: ${STEM_FISSION_OFFLINE:-0}
     volumes:
       - fission-weights:/var/lib/spleeter/stem-fission

@@ -1,7 +1,17 @@
 import os
 from unittest import skipUnless
 from unittest.mock import patch
-from django.test import SimpleTestCase
+
+import tempfile
+import uuid
+from pathlib import Path
+from django.core.files.base import ContentFile
+from django.test import SimpleTestCase, TestCase, override_settings
+from rest_framework.test import APIClient
+
+from . import render_queue as rq, recovery
+from .models import RenderQueue, SourceTrack, SourceFile, DynamicMix, StaticMix, RenderJob, TaskStatus
+
 from . import fission as sf
 
 
@@ -26,7 +36,6 @@ class PlanTests(SimpleTestCase):
 
     def test_provision(self):
         import hashlib
-        import tempfile
         from .separators import fission_weights as weights
         data = b'weights'
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, STEM_FISSION_DIR=root,
@@ -86,16 +95,6 @@ class OfficialTests(SimpleTestCase):
                         self.assertTrue(torch.equal(actual[name], value), (quality, length, name))
 
 
-import tempfile
-import uuid
-from pathlib import Path
-from django.core.files.base import ContentFile
-from django.test import TestCase, override_settings
-from rest_framework.test import APIClient
-
-from . import render_queue as rq, recovery
-from .models import RenderQueue, SourceTrack, SourceFile, DynamicMix, StaticMix, RenderJob, TaskStatus
-
 
 @override_settings(STEM_FISSION_ENABLED=True)
 class QueueTests(TestCase):
@@ -118,7 +117,7 @@ class QueueTests(TestCase):
 
     def submit(self, model, args=None, parts=None, expected=201, **kwargs):
         kind = 'static' if parts else 'dynamic'
-        body = dict(source_track=str(self.track.id), separator=model, bitrate=0, separator_args=args or {}, **kwargs)
+        body = dict(source_track=str(self.track.id), separator=model, bitrate=kwargs.pop('bitrate', 0), separator_args=args or {}, **kwargs)
         if parts:
             body['parts'] = parts
         response = self.client.post(f'/api/mix/{kind}/', body, format='json')
@@ -226,3 +225,83 @@ class QueueTests(TestCase):
                 self.assertTrue(torch.equal(results[name], expected[name]))
             sep.sources(path, ['other'])
             self.assertEqual(len(calls), 4)
+
+    @skipUnless(os.getenv('STEM_FISSION_AUDIO_TESTS') == '1', 'optional official runtime')
+    def test_queue_publication_and_reuse(self):
+        from .separators.stem_fission_separator import decode as decode_file
+        import torch
+        from stem_fission import StemSeparator
+        from . import tasks, render_worker
+        from .separators import stem_fission_separator as adapter
+        from .performance import Inference
+        wave = torch.randn(1, 20001) * .1
+        calls = []
+
+        def load(config, missing, *args):
+            calls.append(config['model'])
+            encoder = torch.nn.Linear(1, 1)
+            encoder.forward = lambda data: data
+            def forward(x, features, passes):
+                return torch.stack([x * ((i+1)/10) for i in range(len(missing))], 1)
+            return StemSeparator(encoder, {tuple(missing): forward}, missing,
+                                 extend_edges=config['extend'], overlap=config['factor'])
+
+        def inline(mix, source, destination, parts):
+            from .checkpoints import Checkpoint
+            sep = adapter.FissionSeparator(mix.separator, mix.separator_args, 'cpu', mix.bitrate, Inference('fp32'))
+            sep.session = Checkpoint(mix._render_job.attempt)
+            if parts:
+                sep.create_static_mix(parts, source, destination)
+            else:
+                sep.separate_into_parts(source, destination)
+
+        def execute(job):
+            tasks.render(*rq.reserve(self.worker, 1))
+            job.refresh_from_db()
+            self.assertEqual(job.status, job.DONE, job.error)
+            self.assertFalse(job.batches.exists())
+            return job.target
+
+        with patch.object(render_worker, 'session', self.worker), patch.object(tasks, 'run_separation', inline), \
+                patch.object(adapter, 'load', load), patch.object(adapter, 'decode', return_value=(wave, 48000)):
+            track = execute(self.submit(sf.SMALL, inference_precision='fp32'))
+            self.assertEqual(set(track.stem_files()), set(sf.JOINT))
+            vocals, rate = decode_file(track.vocals_file.path)
+            self.assertEqual(rate, 48000)
+            self.assertEqual(vocals.shape, (2, 20001))
+            for bitrate in [1, 256]:
+                static = execute(self.submit(sf.SMALL, parts=['bass'], bitrate=bitrate, inference_precision='fp32'))
+                self.assertEqual(decode_file(static.file.path)[0].shape, (2, 20001))
+            self.assertEqual(calls, ['v1-Small'])
+            job = self.submit(sf.DEREVERB, {'input': f'dynamic/{track.pk}'}, inference_precision='fp32')
+            result = execute(job)
+            stems = result.stem_files()
+            self.assertEqual(set(stems), {'dry_vocals', 'reverb'})
+            self.assertTrue(torch.allclose(sum(decode_file(field.path)[0] for field in stems.values()),
+                                           wave.expand(2, -1), atol=1e-7))
+            self.assertEqual(self.client.get(f'/api/mix/dynamic/{result.pk}/stems.zip').status_code, 200)
+
+
+@skipUnless(os.getenv('STEM_FISSION_AUDIO_TESTS') == '1', 'optional official runtime')
+class RowTests(SimpleTestCase):
+    def test_complete_sequences_and_halo(self):
+        import torch
+        from types import SimpleNamespace
+        from stem_fission.separator import SpectralAttention, TransformerBlock, SeparatorConfig
+        from .separators.stem_fission_separator import bounded_attention, limit_rows
+        config = SeparatorConfig(stems=1, dim=64, heads=1, bands=16, spectral_dim=16,
+                                 spectral_heads=2, feature_layers=1)
+        conv = torch.nn.Conv2d(3, 5, kernel_size=3, padding=1)
+        spectral = SpectralAttention(16, 2, 16, 33)
+        axial = TransformerBlock(config, conv_kernel=9, bias_length=16)
+        layers = torch.nn.ModuleList([conv, spectral, axial])
+        args = [(torch.randn(1, 3, 97, 17),), (torch.randn(1, 19, 33, 16),),
+                (torch.randn(19, 16, 64), torch.ones(16, 32, dtype=torch.complex64))]
+        with torch.inference_mode():
+            for param in layers.parameters():
+                torch.nn.init.uniform_(param, -.1, .1)
+            expected = [layer(*a) for layer, a in zip(layers, args)]
+            limit_rows(SimpleNamespace(separators={'test': layers}), 128)
+            with bounded_attention(1024):
+                for layer, a, ref in zip(layers, args, expected):
+                    torch.testing.assert_close(layer(*a), ref, atol=1e-6, rtol=1e-5)
