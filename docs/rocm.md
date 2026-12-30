@@ -2,6 +2,8 @@
 
 This optional backend replaces only `celery-slow`. The GPU uses the host amdgpu driver and the kernel compute interface. The API, Redis, frontend, Nginx and import worker need no compute devices. Spleeter uses the CPU TensorFlow Estimator path. Leave the ROCm overlays out for a normal CPU or NVIDIA deployment.
 
+For [Stem Fission](stem-fission.md), enable `SPL_STEM_FISSION=1` during both build and startup. This keeps the original AMD wheels. Review the [thermal observations](performance-results.md#stem-fission-on-radeon-780m) before running inference on integrated graphics.
+
 ## Before building
 
 Save other work before the first GPU probe. There are [780M hang reports](https://github.com/ROCm/TheRock/issues/1264) and [7840HS crash reports](https://github.com/ROCm/TheRock/issues/9146). A container timeout cannot guarantee recovery of a desktop sharing that GPU. Check [AMD's device list](https://github.com/ROCm/TheRock/blob/main/SUPPORTED_GPUS.md) and [installation instructions](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/pytorch/install.html). Package availability does not certify every host OS, kernel or firmware combination.

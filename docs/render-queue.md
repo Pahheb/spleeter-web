@@ -21,6 +21,7 @@ Progress counts committed windows. The display reserves 100% for successful outp
 | --- | --- |
 | DeFormer S, M, Paper, Paper Adv | Continue at the next batch for 4, 6 and 12 outputs, including selective static and dynamic mixes and the optional LowMem path. |
 | BS-RoFormer | Continue at the next batch for 4, 5 with guitar, 5 with piano and 6 outputs, including selective static and dynamic mixes. |
+| [Stem Fission](stem-fission.md) | Small and Dereverb resume at the next window. Large also saves completed instruments inside a window. All refinement passes for an instrument run together. Progress advances once the window commits. |
 | Demucs and Spleeter | Library calls own the whole render. Pausing an active job stops its process. **Restarts from beginning** requires a per-job Restart. Waiting jobs can be paused and resumed normally. |
 | Pre-0016 In Progress | Paused as a legacy interruption with no invented progress. Requires Restart even for a checkpointable model. |
 

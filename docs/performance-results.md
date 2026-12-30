@@ -196,3 +196,44 @@ The GPU reached 2,700 MHz in all completed runs. Most high-utilization samples r
 DeFormer-S ROCm original FP32, optimized FP32 and optimized FP16 were aborted at observed GPU edge readings of 89°C, 88°C and 95°C respectively. The DeFormer-M FP16 trial was aborted at 95°C. The four-core CPU DeFormer-S original FP32 trial reached 92.25°C Tctl and was aborted. No completed timings or quality comparisons for this excerpt were obtained for DeFormer. The earlier smaller-input results remain separate evidence. Full-song sustained speed and perceptual equivalence were outside the evidence from this review.
 
 The original clip contained no exactly silent stereo frames. A separate copy muted the last second. Both the original FP32 BS-RoFormer path and the optimized FP16 path returned exact zero across all six stems for the last half-second, away from the mute transition. The optimized FP32 attempt on that variant reached the thermal cutoff. The synthetic DeFormer silence test passed in the worker suite.
+
+## Stem Fission on Radeon 780M
+
+Tested on the Ryzen 7 7840HS with integrated gfx1103 graphics, 32 GB shared RAM, AMD Torch 2.15.0 and TorchAudio 2.11.1 on ROCm 10.2.0. See the [installation and model guide](stem-fission.md). The input was an eight-second synthetic stereo sweep and noise fixture at 44.1 kHz. Large used its first four seconds. Dereverb used the eight-second vocal output of Small. One disposable process ran at a time, with two host threads. An external monitor stopped trials at 88°C GPU edge, 92°C CPU Tctl or under 4 GiB available memory. Unpaced Small and Demucs and early Large trials reached the GPU limit. A two-thread CPU reference reached the CPU limit. No results below include aborted runs.
+
+| Model and mode | Load s | First s | Warm s | RTF | Peak device MiB | Max RSS MiB | GPU °C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small Medium BF16 | 0.43 | 58.46 | 49.51 | 6.19 | 1530 | 3006 | 68 |
+| Large Medium BF16, bass only, 4 s | 0.77 | 123.09 | — | 30.77 first | 2763 | 4695 | 66 |
+| Large High BF16, bass only, 4 s | 0.90 | 355.81 | — | 88.95 first | 2766 | 4678 | 69 |
+| Dereverb Highest BF16 | 1.82 | 132.36 | — | 16.54 first | 2765 | 4682 | 68 |
+| BS-RoFormer 4 FP16 | 1.68 | 6.35 | 4.76 | 0.60 | 1405 | 3411 | 79 |
+| BS-RoFormer 6 FP16 | 1.94 | 6.86 | 5.02 | 0.63 | 1405 | 3413 | 86 |
+| Demucs v4 FP32 | 0.24 | 35.15 | 9.72 | 1.22 | 841 | 2279 | 75 |
+| Demucs v4 Fine-tuned FP32 | 1.10 | 61.11 | 38.84 | 4.86 | 841 | 2941 | 76 |
+
+Load measures model setup with local weights. First and warm measure separate waveform calls in one process. RTF is elapsed seconds divided by source seconds, using warm where available. Each entry is one observation. Device memory is peak allocated Torch memory, RSS is process high water. They can overlap on this APU. The worker starts a fresh child per job. Cold startup, downloads, file hashing, queue, checkpoint and export costs are separate. The two Small windows averaged 24.75 s warm. BS 4 and 6 averaged 2.38 and 2.51 s per window. Large and Dereverb each processed one window. Short clips still incur padding and fixed work.
+
+Stem Fission used bounded attention, 8192-row budgeting, convolution tiling, operation spacing and extra benchmark layer delays. Demucs used operation spacing and zero random shifts. BS used its existing FP16 auto attention, complex rotary path and batch size one without spacing. These timings describe the tested settings. Differences in pacing preclude equal-condition speed ratios. Historical DeFormer S and M measurements above used other conditions. Further runs were avoided given previous thermal stops. Large High ran three passes and took 2.89 times as long as Medium. On the near-silent synthetic bass estimate, their RMS difference was 0.00006685 against a Medium RMS of 0.00000714. This does not establish a quality benefit. Large full-song, multi-instrument and Highest timings remain unmeasured.
+
+### Small precision comparison
+
+The same four-second excerpt, Medium settings, bounded layers and benchmark pacing gave these first-call results. All outputs were finite. Relative L2 and spectral magnitude errors use the FP32 estimate as reference.
+
+| Dtype | Seconds | Device MiB | Other relative L2 | Other spectral error | Largest RMS error across vocals, drums and bass |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BF16 | 32.23 | 1510 | 0.001011 | 0.000972 | 0.00001333 |
+| FP16 | 37.87 | 1510 | 0.000191 | 0.000172 | 0.00000327 |
+| FP32 | 85.74 | 2971 | — | — | — |
+
+The three quiet stems have tiny denominators. BF16 relative L2 ranged from 0.64 to 2.61 on those estimates. FP16 was numerically closer to FP32 on this fixture, took longer than BF16 and saved no peak device allocation. Keep BF16 as the supported accelerated default. No general FP16 stability or music fidelity conclusion follows from this one test.
+
+### Accuracy and recovery
+
+- Two uninterrupted Small calls through the official pipeline with the same ROCm layer limits exactly matched all four preview WAV stems after killing the worker at 1/2 committed windows and explicitly resuming. Each stem had 352800 stereo frames. RMS error, maximum error step, spectral difference and relative L2 were zero. Before activation the interrupted job retained 50%, the waiting job retained its place and the individual pause survived. Resume through publication took 32.8 s. The following cached bass export took 3.44 s with about 34 MB peak device allocation. Static and mixer bass exports matched. This measures a whole resume and cache hit. Worst-case real pause latency depends on the active network and remaining passes.
+- In a separate single-core CPU Django test with mocked Large forwards, a pinned bass estimate and 370000 input frames, the five window commits took 3.19–11.45 ms (median 6.55 ms). Requesting pause immediately before the first commit through finishing the attempt took 14.89 ms. Restoring that window took 5.99 ms. These measurements include local checkpoint file I/O under the test transaction. They exclude remaining GPU work, Celery, child startup, source validation and model loading.
+- On four seconds, an earlier bounded BF16 GPU pass before convolution tiling ran in 28.11 s (3310 MiB allocated). An unmodified BF16 CPU reference in the AMD image under one-core quota and cooling took 126.34 s. Relative L2 for Other was 0.000671. The three near-silent estimates had relative errors of 0.40–0.52 and RMS errors below 0.000009. Treat these as cross-backend numerical differences.
+- The two Dereverb outputs were finite and sample-aligned. The reverb estimate equaled input minus dry vocals exactly. Mocked network tests exercise all released schedules, rate restoration, residual dependency order and three-pass interruption. No physical reboot or real three-pass interruption was tested.
+- No matched music multitracks were available for this protocol. The signal has no known vocal, bass or drum target. These checks cannot establish SDR, instrument leakage, listening quality or superiority on rock and metal. Prefer BS-RoFormer 4 for speed on this setup. Keep Large optional. For future aligned comparisons retain native vocals, drums and bass. Group BS six-stem Other with guitar and piano. Group DeFormer piano, ac_guitar, e_guitar, wind, pitched_perc, keys, sitar, sfx and strings as Other. Score corresponding targets individually.
+
+Run `python -m scripts.benchmark_fission v1-Small input.wav output.npz --cool --bounded --rows 8192 --runs 2` inside an isolated, externally monitored worker with the weights volume. Use unique output paths. Supply `--reference` and optionally `--truth` with aligned, source-rate FP32 stereo NPZ arrays keyed by stem for per-source error and SI-SDR. Use `--stems bass --quality medium` for selective Large. The offline harness has no application queue access. Reserve the device and keep every other project idle before running.
