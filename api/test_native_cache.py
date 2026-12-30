@@ -74,6 +74,32 @@ class CacheTests(TestCase):
         self.assertEqual(len(set(versions)), len(versions))
         self.assertEqual(versions[-1], key())
 
+    @skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires worker libraries')
+    def test_model_and_worker_policy_isolation(self):
+        source = self.cache.root / 'input'
+        source.write_bytes(b'input')
+        weight = self.cache.root / 'checkpoint'
+        weight.write_bytes(b'weights')
+        samples = self.outputs['a']
+        cases = [
+            ('deformer', 's', .5, Inference()),
+            ('deformer', 'm', .5, Inference()),
+            ('deformer', 's', .25, Inference()),
+            ('deformer', 's', .5, Inference(rotary='complex')),
+            ('deformer', 's', .5, Inference(attention='math')),
+            ('bs_roformer', 's', .5, Inference()),
+        ]
+        keys = [
+            identity(source, samples, 'cpu', family, dict(
+                checkpoint=checkpoint, overlap=overlap, policy=vars(policy)), [weight])
+            for family, checkpoint, overlap, policy in cases
+        ]
+        self.assertEqual(len(set(keys)), len(cases))
+        with patch.dict(os.environ, {'NATIVE_CACHE_DIR': str(self.cache.root)}):
+            self.assertTrue(enabled(Inference()))
+            self.assertFalse(enabled(Inference('fp16')))
+            self.assertFalse(enabled(Inference('bf16')))
+
     def test_cache_error_does_not_retry_inference(self):
         with patch.dict(os.environ, {'NATIVE_CACHE_DIR': str(self.cache.root)}):
             with patch.object(NativeCache, '_read', side_effect=PermissionError()):
