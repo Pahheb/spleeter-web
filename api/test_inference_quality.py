@@ -182,10 +182,12 @@ class DemucsRecovery(TestCase):
 
             def __init__(self, value):
                 super().__init__()
+                from types import SimpleNamespace
+                self.crosstransformer = SimpleNamespace(emb='sin', sin_random_shift=2)
                 self.scale = torch.nn.Parameter(torch.tensor(value))
 
             def forward(self, chunk):
-                return torch.stack([chunk ** 2, chunk.roll(1, -1) * self.scale], 1)
+                return torch.stack([chunk ** 2, chunk.roll(random.randrange(3), -1) * self.scale], 1)
 
         bag = BagOfModels([Net(1.), Net(.5)], weights=[[1., .2], [.4, 1.]])
         mix = torch.linspace(-1, 1, 134).view(1, 2, 67)

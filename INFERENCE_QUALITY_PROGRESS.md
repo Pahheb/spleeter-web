@@ -39,3 +39,7 @@ Added manifest-driven matched campaigns, private prediction checksums, scoring o
 All 99 worker tests passed with optional HIP, DeFormer, LowMem and Fission checks enabled. Django check and dry-run migration consistency passed. All six process-exit boundaries and concurrent claim, pause, resume and cancel checks passed. Built separate quality-v1 images from the existing preview runtime.
 
 Paced 16 s BS six-stem FP16 synthetic comparisons finished at 50%, 25% and 37.5%. Warm times were 50.968, 30.615 and 40.656 s respectively. No aligned musical truth. The synthetic guitar output changed substantially at 25%. Retain 50% and keep candidates private. Detailed measurements in the report. Raw outputs and guard traces remain under ../perfdata/quality.
+
+## Real Demucs recovery correction
+
+The first guarded real CPU v4 comparison disagreed with upstream by 0.007167 peak. The sinusoidal transformer draws a Python random position once per segment even for a zero-length shift range. Added those draws to the schedule and regression model. Real four-second v4 with two shifts and Fine-tuned with one shift across four members now match the seeded official output bit for bit after an interruption, coordinator restart and manual activation. Cache reads matched exactly. Rebuild as quality-v2 before preview validation.

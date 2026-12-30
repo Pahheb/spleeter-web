@@ -17,8 +17,16 @@ def members(model):
     return [(model, [1.] * len(model.sources))]
 
 
+def position_range(net):
+    # Demucs 4.0.1 consumes a random draw even for a fixed sinusoidal shift of zero.
+    transformer = getattr(net, 'crosstransformer', None)
+    if getattr(transformer, 'emb', None) == 'sin':
+        return transformer.sin_random_shift + 1
+    return 0
+
+
 def schedule(model, samples, quality, segment):
-    rng = random.Random(quality['seed'])
+    rng = random.Random(quality['seed'] or 0)
     starts, ends, streams = [], [], []
     origin = 0
     for member, (net, weights) in enumerate(members(model)):
@@ -34,7 +42,10 @@ def schedule(model, samples, quality, segment):
             streams.append(dict(member=member, weights=list(weights), shift=shift, offset=offset,
                                 origin=origin, frames=frames, trim=trim, length=length, stride=stride,
                                 first=len(starts)))
+            positions = streams[-1]['positions'] = []
             for start in range(0, frames, stride):
+                if position_range(net):
+                    positions.append(rng.randrange(position_range(net)))
                 starts.append(origin + start)
                 ends.append(origin + min(frames, start + length))
             origin += frames
@@ -47,6 +58,7 @@ def render(model, mix, plan, device, segment, session):
     """Match upstream normalization, shifted TensorChunk context and bag addition order."""
     if session:
         session.initialize(**plan)
+    rng = random.Random(plan['quality']['seed'] or 0)
     total = 0.
     totals = [0.] * len(model.sources)
     for member, (net, weights) in enumerate(members(model)):
@@ -58,6 +70,8 @@ def render(model, mix, plan, device, segment, session):
             signal = mix
             if stream['offset'] is not None:
                 maximum = int(.5 * net.samplerate)
+                if rng.randint(0, maximum) != stream['offset']:
+                    raise ValueError('Demucs offset schedule mismatch')
                 padded = TensorChunk(mix).padded(mix.shape[-1] + 2 * maximum)
                 signal = TensorChunk(padded, stream['offset'], frames)
             result = torch.zeros(len(model.sources), net.audio_channels, frames)
@@ -67,12 +81,23 @@ def render(model, mix, plan, device, segment, session):
                                   torch.arange(length - length // 2, 0, -1, device=device)])
             weight = triangle / triangle.max()
             for index, start in enumerate(range(0, frames, stride), stream['first']):
+                if position_range(net):
+                    state = rng.getstate()
+                    if rng.randrange(position_range(net)) != stream['positions'][index - stream['first']]:
+                        raise ValueError('Demucs position schedule mismatch')
                 if index < done:
                     continue
                 if session:
                     session.boundary()
                 chunk = TensorChunk(signal, start, length)
-                value = apply_model(net, chunk, device=device, split=False, shifts=0, segment=segment)[0]
+                if position_range(net):
+                    previous = random.getstate()
+                    random.setstate(state)
+                try:
+                    value = apply_model(net, chunk, device=device, split=False, shifts=0, segment=segment)[0]
+                finally:
+                    if position_range(net):
+                        random.setstate(previous)
                 size = value.shape[-1]
                 result[..., start:start + size] += (weight[:size] * value).cpu()
                 counter[start:start + size] += weight[:size].cpu()
