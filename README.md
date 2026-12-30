@@ -9,6 +9,8 @@ The app uses [Django](https://www.djangoproject.com/) for the backend API and [R
 
 [Optional Stem Fission](docs/stem-fission.md) adds four-stem Small and Large models and a separate vocal dereverberation workflow. Check the [Radeon 780M timings](docs/performance-results.md#stem-fission-on-radeon-780m) before choosing a model.
 
+See [inference quality controls](docs/inference-quality.md) for per-model overlap, shifts, refinement passes and [Radeon 780M measurements](docs/inference-quality-results.md).
+
 The [persistent render queue](docs/render-queue.md) supports pause, resume and shutdown recovery. After a restart with unfinished work, choose **Resume Queue** to activate scheduling. Individually paused renders stay paused.
 
 To see old mixes and save new stems beside them, [use your original media folder](docs/self-hosted.md#use-the-original-media-folder). The library check tests a migrated SQLite copy before cutover. The setup also enables the [optional ZFTurbo switch](docs/deformer.md#optional-zfturbo-low-memory).

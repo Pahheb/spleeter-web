@@ -21,8 +21,9 @@ Progress counts committed windows. The display reserves 100% for successful outp
 | --- | --- |
 | DeFormer S, M, Paper, Paper Adv | Continue at the next batch for 4, 6 and 12 outputs, including selective static and dynamic mixes and the optional LowMem path. |
 | BS-RoFormer | Continue at the next batch for 4, 5 with guitar, 5 with piano and 6 outputs, including selective static and dynamic mixes. |
-| [Stem Fission](stem-fission.md) | Small and Dereverb resume at the next window. Large also saves completed instruments inside a window. All refinement passes for an instrument run together. Progress advances once the window commits. |
-| Demucs and Spleeter | Library calls own the whole render. Pausing an active job stops its process. **Restarts from beginning** requires a per-job Restart. Waiting jobs can be paused and resumed normally. |
+| [Stem Fission](stem-fission.md) | Small and Dereverb resume at the next window. Large also saves completed instruments inside a window. New Large jobs also save completed refinement passes. Progress advances once the window commits. |
+| Demucs v4 and Fine-tuned, request version 2 | Continue at the next segment with the recorded shift and member schedule. See [storage sizing](inference-quality.md#durability). |
+| Older Demucs requests and Spleeter | Library calls own the whole render. Pausing an active job stops its process. **Restarts from beginning** requires a per-job Restart. Waiting jobs can be paused and resumed normally. |
 | Pre-0016 In Progress | Paused as a legacy interruption with no invented progress. Requires Restart even for a checkpointable model. |
 
 ## Startup and scheduling
@@ -58,7 +59,7 @@ Completion, cancellation, explicit restart or deletion removes the old checkpoin
 
 ### Extending inference settings
 
-Keep newly introduced output-affecting parameters in the frozen request, resolved plan and native-cache identity. Include explicit defaults, pass schedule, augmentation and blending parameters rather than a mutable preset name. The current DeFormer overlap comes from the saved model arguments. The BS window and overlap come from the pinned configuration, whose hash is checked. Cache compatibility with pre-queue entries is restricted to their original geometry. A batch manifest has a JSON `state` field for model-specific continuation data, such as a refinement index or random state. Version incompatible layouts and validate the state before restoring. This release adds no quality presets and changes no inference defaults.
+Keep newly introduced output-affecting parameters in the frozen request, resolved plan and native-cache identity. Include explicit defaults, pass schedule, augmentation and blending parameters rather than a mutable preset name. The current DeFormer overlap comes from the saved model arguments. The BS window and overlap come from the pinned configuration, whose hash is checked. Cache compatibility with pre-queue entries is restricted to their original geometry. A batch manifest has a JSON `state` field for model-specific continuation data, such as a refinement index or random state. Version incompatible layouts and validate the state before restoring. See the [current quality controls and request versions](inference-quality.md).
 
 ## Deployment and rollback
 

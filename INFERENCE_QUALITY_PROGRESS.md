@@ -49,3 +49,7 @@ The first guarded real CPU v4 comparison disagreed with upstream by 0.007167 pea
 Added optional local sensor checks, a cumulative 12-hour output-directory budget and private runner checks. Both offline runner tests passed. Completed the guarded 50% Large two-pass BF16 synthetic bass request in 245.041 s with 2766 MiB peak GPU allocation and 74 C peak edge. This remains a private benchmark. No more trials on this hardware for this campaign.
 
 Built and started the isolated quality-v2 preview after saving the matching offline volume backup in ../perfdata/quality/preview-before.tar. Both forms passed live Chromium checks. After restarting the worker, three queued test jobs stayed inactive, in order, with the individual pause intact. Removed the disposable test data. All 13 original preview media checksums matched. No production changes.
+
+## Release candidate
+
+The preview API returned the expected public capability matrix and SQLite integrity_check returned ok. See docs/inference-quality.md for control, deployment and rollback instructions and docs/inference-quality-results.md for the measurements, manifest and remaining gates. No default changes. Awaiting authorized aligned musical stems, independent listening review and a thermally suitable platform for heavy trials. Keep the unvalidated overlap, two-pass and BS augmentation choices private.
