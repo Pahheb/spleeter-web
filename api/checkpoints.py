@@ -51,7 +51,8 @@ def regions(job, *, previous=None):
             raise rq.Incompatible('Unexpected checkpoint record.')
         count = min(count + plan['batch'], job.total)
         frontier = starts[count] if count < job.total else plan['frames']
-        end = min(starts[count - 1] + plan['length'], plan['frames'])
+        end = (plan['ends'][count - 1] if 'ends' in plan else
+               min(starts[count - 1] + plan['length'], plan['frames']))
         if (row.next_window, row.frontier, row.end) != (count, frontier, end):
             raise rq.Incompatible('Inconsistent checkpoint boundaries.')
         yield row.prefix, position, frontier
@@ -146,9 +147,13 @@ class Checkpoint:
 
     def begin(self, result, counter, **plan):
         """Restore without replaying weighted additions or changing their rounding."""
+        self.initialize(frames=result.shape[-1], channels=result.shape[-2], **plan)
+        return self.restore(result, counter)
+
+    def initialize(self, **plan):
         self.verify()
         job = self.job
-        plan.update(version=VERSION, frames=result.shape[-1], channels=result.shape[-2],
+        plan.update(version=VERSION,
                     identity=self.identity)
         # Freeze the same values the JSON manifest will return in a fresh process.
         plan = json.loads(json.dumps(plan, allow_nan=False))
@@ -165,7 +170,18 @@ class Checkpoint:
                     execution=plan, total=len(plan['starts'])):
                 raise rq.Interrupted()
             job.execution, job.total = plan, len(plan['starts'])
-        for name, start, end in regions(job):
+        # Demucs shifts and ensemble members occupy adjacent, disjoint sample ranges.
+        # Keep only one stream in RAM, even for four shifts of a four-member bag.
+        self.saved_regions = list(regions(job))
+
+    def restore(self, result, counter, origin=0):
+        job = self.job
+        for name, start, end in self.saved_regions:
+            if end <= origin or start >= origin + result.shape[-1]:
+                continue
+            start, end = start - origin, end - origin
+            if not 0 <= start < end <= result.shape[-1]:
+                raise rq.Incompatible('Invalid checkpoint stream boundary.')
             self.boundary()
             path = checked(self.folder, name, end - start, self.planes)
             data = np.memmap(path, mode='c', dtype='<f4', shape=(self.planes, end - start))
@@ -204,17 +220,20 @@ class Checkpoint:
         fault('rename')
         return name
 
-    def commit(self, result, counter, next_window):
+    def commit(self, result, counter, next_window, origin=0):
         started = time.monotonic()
         job, p = self.job, self.plan
         if next_window != min(job.committed + p['batch'], job.total):
             raise RuntimeError('Unexpected inference batch order')
         start = p['starts'][job.committed]
         frontier = p['starts'][next_window] if next_window < job.total else p['frames']
-        end = min(p['starts'][next_window - 1] + p['length'], p['frames'])
+        end = (p['ends'][next_window - 1] if 'ends' in p else
+               min(p['starts'][next_window - 1] + p['length'], p['frames']))
+        if not origin <= start <= frontier <= end <= origin + result.shape[-1]:
+            raise rq.Incompatible('Invalid checkpoint range.')
         self.space(end - start)
-        prefix = self.write(result, counter, start, frontier)
-        tail = self.write(result, counter, frontier, end)
+        prefix = self.write(result, counter, start - origin, frontier - origin)
+        tail = self.write(result, counter, frontier - origin, end - origin)
         rq.sync_directory(self.folder)
         fault('directory-sync')
         with rq.locked():

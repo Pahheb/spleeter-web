@@ -44,6 +44,7 @@ def identity(source, wave, device, model, options, files, *, geometry=None, evid
     data = dict(source=digest(source), model=model, options=options,
                 decoded=decoded.hexdigest(), shape=pcm.shape, dtype=str(pcm.dtype),
                 dependencies={name: version(name) for name in (
+                    ('demucs', 'torchaudio') if model in ('htdemucs', 'htdemucs_ft') else
                     ('torchaudio',) if model == 'deformer' or model.startswith('stem_fission_') else ('rotary-embedding-torch', 'einops'))},
                 files=[digest(path) for path in files],
                 policy=digest(Path(__file__).with_name('performance.py')),

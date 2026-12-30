@@ -19,3 +19,7 @@ All eight fractional candidates passed mocked DeFormer upstream parity and BS id
 ## Stem Fission
 
 Added per-pass Large continuation using complete FP32 target and complement state, job-bound checksums and atomic replacement. V1 jobs retain network-level recovery. Verified interruption after pass one and two against the pinned official forward, including corruption detection. All 16 targeted tests passed, including residual and partial cache recovery.
+
+## Demucs v4
+
+V2 Demucs jobs now persist a seed, explicit shift offsets per ensemble member and a schedule of adjacent sample ranges. Restore only one stream in RAM at a time. Native cache identities include loaded state tensors, package code and the complete schedule. V1 Demucs jobs retain restart behavior. Compared 32 mock bag combinations with installed apply_model and restored across shift and member transitions. All 36 targeted tests passed.

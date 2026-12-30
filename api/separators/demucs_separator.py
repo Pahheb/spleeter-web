@@ -19,6 +19,9 @@ Code adapted from https://github.com/facebookresearch/demucs/blob/main/demucs/se
 
 class DemucsSeparator:
     """Performs source separation using Demucs API."""
+    session = None
+    quality = None
+
     def __init__(self,
                  model_name='mdx_extra_q',
                  cpu_separation=True,
@@ -61,6 +64,9 @@ class DemucsSeparator:
         print(f"Separating track {input_path}")
         wav = load_track(input_path, model.audio_channels, model.samplerate)
 
+        if self.quality:
+            from .demucs_schedule import separate
+            return separate(self, model, input_path, wav)
         return self.infer(model, wav)
 
     @torch.inference_mode()

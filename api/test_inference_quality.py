@@ -154,3 +154,72 @@ class WindowTests(SimpleTestCase):
                 self.assertTrue(torch.equal(actual, expected))
                 session.identity['test'] = 1
                 self.assertRaises(rq.Incompatible, refinement, net, signal, signal, 3, session, 4, 0)
+
+
+@skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires torch')
+class DemucsRecovery(TestCase):
+    def test_schedule_and_recovery(self):
+        import random
+        import torch
+        from unittest.mock import patch
+        from demucs.apply import apply_model, BagOfModels
+        from .separators.demucs_schedule import render, schedule
+        from .models import RenderQueue, DynamicMix
+        from .checkpoints import Checkpoint, recover_files
+
+        class Net(torch.nn.Module):
+            samplerate = 32
+            segment = 1
+            audio_channels = 2
+            sources = ['vocals', 'other']
+
+            def __init__(self, value):
+                super().__init__()
+                self.scale = torch.nn.Parameter(torch.tensor(value))
+
+            def forward(self, chunk):
+                return torch.stack([chunk ** 2, chunk.roll(1, -1) * self.scale], 1)
+
+        bag = BagOfModels([Net(1.), Net(.5)], weights=[[1., .2], [.4, 1.]])
+        mix = torch.linspace(-1, 1, 134).view(1, 2, 67)
+        for shifts in iq.SHIFTS:
+            for fraction in iq.CANDIDATES:
+                quality = dict(seed=42, shifts=shifts, overlap=fraction)
+                config = schedule(bag, 67, quality, None)
+                random.seed(42)
+                expected = apply_model(bag, mix, shifts=shifts, overlap=fraction)[0]
+                actual = render(bag, mix, config, 'cpu', None, None)
+                self.assertTrue(torch.equal(actual, expected), (shifts, fraction))
+
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, RENDER_CHECKPOINT_DIR=root):
+            worker = uuid.uuid4()
+            profile = dict(env={}, cache=False)
+            rq.recover(worker, profile)
+            track = SourceTrack.objects.create(source_file=SourceFile.objects.create())
+            mix_row = DynamicMix.objects.create(source_track=track, separator='htdemucs_ft',
+                                                separator_args={'random_shifts': 2})
+            rq.enqueue(mix_row, RenderQueue.objects.get(), 'test')
+            job = rq.claim(worker, *rq.reserve(worker, 1))
+            self.assertTrue(job.resumable)
+            config = schedule(bag, 67, job.specification['quality'], None)
+            expected = render(bag, mix, config, 'cpu', None, None)
+            for stop in [1, config['streams'][1]['first'], config['streams'][2]['first'] + 1]:
+                session = Checkpoint(job.attempt)
+                commit = session.commit
+                def pause(acc, norm, count, origin):
+                    if count == stop:
+                        rq.global_action('pause', None)
+                    commit(acc, norm, count, origin)
+                session.commit = pause
+                with self.assertRaises(rq.Interrupted):
+                    render(bag, mix, config, 'cpu', None, session)
+                rq.finish_attempt(job.attempt)
+                worker = uuid.uuid4()
+                rq.recover(worker, profile)
+                recover_files()
+                self.assertIsNone(rq.reserve(worker, 1))
+                rq.global_action('resume', str(RenderQueue.objects.get().generation))
+                job = rq.claim(worker, *rq.reserve(worker, 1))
+                self.assertEqual(job.committed, stop)
+            actual = render(bag, mix, config, 'cpu', None, Checkpoint(job.attempt))
+            self.assertTrue(torch.equal(actual, expected))

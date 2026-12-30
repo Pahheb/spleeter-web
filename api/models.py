@@ -707,7 +707,9 @@ class RenderJob(models.Model):
 
     @property
     def resumable(self):
-        return self.specification['separator'] in (*BS_ROFORMER_FAMILY, stems.DEFORMER, *sf.MODELS)
+        model = self.specification['separator']
+        return (model in (*BS_ROFORMER_FAMILY, stems.DEFORMER, *sf.MODELS) or
+                (model in (DEMUCS4_HT, DEMUCS4_HT_FT) and self.specification.get('version') == 2))
 
     @property
     def target(self):

@@ -141,7 +141,11 @@ def separate(job, precision_report=None):
     if not job['separator'].startswith('stem_fission_') and device == 'rocm' and tuning and policy and policy.precision == 'fp32':
         from .tuning import replay_tuning
         replay_tuning(tuning)
-    if job.get('attempt') and policy:
+    demucs = quality and job['separator'] in ('htdemucs', 'htdemucs_ft')
+    if demucs:
+        model.quality = quality
+        model.overlap = quality['overlap']
+    if job.get('attempt') and (policy or demucs):
         from .checkpoints import Checkpoint
         model.session = Checkpoint(job['attempt'])
         model.session.boundary()
