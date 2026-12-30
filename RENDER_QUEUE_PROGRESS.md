@@ -15,3 +15,7 @@ Added migration 0016 and transactional queue controls. SQLite write-first lockin
 ## Worker and HTTP integration
 
 The slow worker starts its coordinator before the consumer, and an isolated Celery prefork smoke run logged recovery before connection and readiness. Added the private volume, controls, transactionally gated dispatch, local publication and history. Legacy tasks only drain. Django checks and 62 tests passed (19 optional skips). Next add cooperative inference boundaries and the durable manifest.
+
+## Incremental persistence
+
+Implemented FP32 prefix and tail checkpoints. Four CPU tensor tests passed covering six interrupted publication points, no-space handling, corruption, compatibility, multiple restores, exact samples and normalization. Only the current batch writes its sample span. Startup validates committed files and cleans orphans. Next integrate the two real inference paths.

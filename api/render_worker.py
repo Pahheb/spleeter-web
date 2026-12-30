@@ -118,6 +118,8 @@ class Coordinator(bootsteps.StartStopStep):
                    and k != 'BS_ROFORMER_ACCUMULATION_DEVICE' and v]
         capacity = worker.concurrency if all(d == 'cpu' for d in devices) else 1
         rq.recover(session, profile)
+        from .checkpoints import recover_files
+        recover_files()
         connections.close_all()
         self.thread = threading.Thread(target=coordinate, args=(capacity,), daemon=True)
         self.thread.start()
