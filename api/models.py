@@ -735,3 +735,11 @@ class RenderCheckpoint(models.Model):
     class Meta:
         ordering = ['next_window']
         constraints = [models.UniqueConstraint(fields=('job', 'next_window'), name='unique_render_batch')]
+
+
+class BatchSubmission(models.Model):
+    """Durable per-item idempotency record for batch submissions."""
+    key = models.CharField(max_length=128, primary_key=True)
+    kind = models.CharField(max_length=16)
+    response = models.JSONField(default=dict)
+    created = models.DateTimeField(auto_now_add=True)

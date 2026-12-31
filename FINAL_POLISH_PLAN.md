@@ -11,9 +11,9 @@ only `feature/final-polish`, no upstream pull request and no production deployme
 
 | Milestone | Status | Commit |
 | --- | --- | --- |
-| 1. Persistent queue reordering | In progress | pending |
-| 2. Active elapsed time and ETA | Planned | pending |
-| 3. Batch song and folder submission | Planned | pending |
+| 1. Persistent queue reordering | Done | `60ecb88` |
+| 2. Active elapsed time and ETA | Done | `41159ac` |
+| 3. Batch song and folder submission | Done | current milestone commit |
 | 4. Automatic stem loading | Planned | pending |
 | 5. Secure local file explorer integration | Planned | pending |
 | 6. Regression validation and handoff | Planned | pending |

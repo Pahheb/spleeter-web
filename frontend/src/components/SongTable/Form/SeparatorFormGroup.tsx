@@ -28,6 +28,7 @@ import {
 
 interface Props {
   vocalTrack?: SongData;
+  batch?: boolean;
   className: string;
   precision?: InferencePrecision;
   handlePrecisionChange: (precision?: InferencePrecision) => void;
@@ -376,6 +377,7 @@ class SeparatorFormGroup extends React.Component<Props, State> {
             capability={this.state.fission[selectedModel]}
             change={this.selectFission}
             track={this.props.vocalTrack}
+            batch={this.props.batch}
             precision={this.props.precision}
             changePrecision={this.props.handlePrecisionChange}
           />

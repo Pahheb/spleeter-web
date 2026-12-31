@@ -3,13 +3,14 @@ import AwesomeDebouncePromise from 'awesome-debounce-promise';
 import axios from 'axios';
 import he from 'he';
 import * as React from 'react';
-import { Alert, Button, Modal } from 'react-bootstrap';
+import { Alert, Button, Modal, ToggleButton, ToggleButtonGroup } from 'react-bootstrap';
 import { ALLOWED_EXTENSIONS } from '../../Constants';
 import { SongData } from '../../models/SongData';
 import { YouTubeLinkFetchStatus } from '../../models/YouTubeLinkFetchStatus';
 import { YouTubeSearchResponse } from '../../models/YouTubeSearchResponse';
 import { YouTubeVideo } from '../../models/YouTubeVideo';
 import { getYouTubeLinkForId } from '../../Utils';
+import BatchUpload from './BatchUpload';
 import CustomInput from './CustomInput';
 import CustomPreview from './CustomPreview';
 import './UploadModal.css';
@@ -50,6 +51,8 @@ interface State {
   query?: string;
   searchResponse?: YouTubeSearchResponse;
   errors: string[];
+  batchMode: boolean;
+  batchBusy: boolean;
 }
 
 class UploadModal extends React.Component<Props, State> {
@@ -65,6 +68,8 @@ class UploadModal extends React.Component<Props, State> {
       artist: '',
       title: '',
       errors: [],
+      batchMode: false,
+      batchBusy: false,
     };
   }
 
@@ -84,6 +89,8 @@ class UploadModal extends React.Component<Props, State> {
       link: undefined,
       query: undefined,
       searchResponse: undefined,
+      batchMode: false,
+      batchBusy: false,
     });
   };
 
@@ -117,6 +124,14 @@ class UploadModal extends React.Component<Props, State> {
   onHide = (): void => {
     this.deleteCurrentFile();
     this.props.hide();
+  };
+
+  setMode = (mode: 'single' | 'batch'): void => {
+    this.setState({
+      batchMode: mode === 'batch',
+      batchBusy: false,
+      errors: mode === 'batch' ? [] : this.state.errors,
+    });
   };
 
   /**
@@ -393,6 +408,8 @@ class UploadModal extends React.Component<Props, State> {
       query,
       searchResponse,
       errors,
+      batchMode,
+      batchBusy,
     } = this.state;
     const { show } = this.props;
     const modalTitle = detailsStep ? 'Fill in the details' : 'Upload song or provide YouTube video';
@@ -410,57 +427,84 @@ class UploadModal extends React.Component<Props, State> {
     }
 
     return (
-      <Modal show={show} onHide={!isSubmitting ? this.onHide : undefined} onExited={this.onExited}>
-        <Modal.Header closeButton>
-          <Modal.Title>{modalTitle}</Modal.Title>
-        </Modal.Header>
-        <Modal.Body>
-          {errors.length > 0 && (
-            <Alert variant="danger">
-              {errors.map((val, idx) => (
-                <div key={idx}>{val}</div>
-              ))}
-            </Alert>
-          )}
-          {detailsStep ? (
-            <UploadModalForm artist={artist} title={title} handleChange={this.onDetailFieldChange} />
-          ) : (
-            <div>
-              <Dropzone
-                disabled={!!link}
-                maxFiles={1}
-                multiple={false}
-                accept={ALLOWED_EXTENSIONS.join(',')}
-                onChangeStatus={this.onFileUploadStatusChange}
-                getUploadParams={() => ({ url: '/api/source-file/file/' })}
-                InputComponent={CustomInput}
-                PreviewComponent={CustomPreview}
-              />
-              <hr className="hr-text" data-content="OR" />
-              <YouTubeForm
-                fetchStatus={fetchStatus}
-                disabled={droppedFile}
-                value={query || link}
-                searchResponse={searchResponse}
-                handleChange={this.onYouTubeFieldChange}
-                onSearchResultClick={this.onSearchResultClick}
-              />
-            </div>
-          )}
-        </Modal.Body>
-        <Modal.Footer>
-          <Button variant="outline-danger" disabled={isSubmitting} onClick={this.onHide}>
-            Cancel
-          </Button>
-          {detailsStep && (
-            <Button variant="outline-secondary" disabled={isSubmitting} onClick={this.onBack}>
-              Back
-            </Button>
-          )}
-          <Button variant={detailsStep ? 'success' : 'primary'} disabled={!buttonEnabled} onClick={this.onNext}>
-            {primaryText}
-          </Button>
-        </Modal.Footer>
+      <Modal
+        size={batchMode ? 'lg' : undefined}
+        show={show}
+        onHide={!batchBusy && !isSubmitting ? this.onHide : undefined}
+        onExited={this.onExited}>
+        {batchMode ? (
+          <BatchUpload
+            refresh={this.props.refresh}
+            onClose={this.onHide}
+            onModeChange={this.setMode}
+            onBusyChange={busy => this.setState({ batchBusy: busy })}
+          />
+        ) : (
+          <>
+            <Modal.Header closeButton>
+              <Modal.Title>{modalTitle}</Modal.Title>
+            </Modal.Header>
+            <Modal.Body>
+              {!detailsStep && (
+                <div className="mb-3">
+                  <ToggleButtonGroup type="radio" name="upload-mode" value="single" onChange={this.setMode}>
+                    <ToggleButton variant="outline-secondary" value="single">
+                      Single song or YouTube
+                    </ToggleButton>
+                    <ToggleButton variant="outline-secondary" value="batch">
+                      Batch files or folder
+                    </ToggleButton>
+                  </ToggleButtonGroup>
+                </div>
+              )}
+              {errors.length > 0 && (
+                <Alert variant="danger">
+                  {errors.map((val, idx) => (
+                    <div key={idx}>{val}</div>
+                  ))}
+                </Alert>
+              )}
+              {detailsStep ? (
+                <UploadModalForm artist={artist} title={title} handleChange={this.onDetailFieldChange} />
+              ) : (
+                <div>
+                  <Dropzone
+                    disabled={!!link}
+                    maxFiles={1}
+                    multiple={false}
+                    accept={ALLOWED_EXTENSIONS.join(',')}
+                    onChangeStatus={this.onFileUploadStatusChange}
+                    getUploadParams={() => ({ url: '/api/source-file/file/' })}
+                    InputComponent={CustomInput}
+                    PreviewComponent={CustomPreview}
+                  />
+                  <hr className="hr-text" data-content="OR" />
+                  <YouTubeForm
+                    fetchStatus={fetchStatus}
+                    disabled={droppedFile}
+                    value={query || link}
+                    searchResponse={searchResponse}
+                    handleChange={this.onYouTubeFieldChange}
+                    onSearchResultClick={this.onSearchResultClick}
+                  />
+                </div>
+              )}
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="outline-danger" disabled={isSubmitting} onClick={this.onHide}>
+                Cancel
+              </Button>
+              {detailsStep && (
+                <Button variant="outline-secondary" disabled={isSubmitting} onClick={this.onBack}>
+                  Back
+                </Button>
+              )}
+              <Button variant={detailsStep ? 'success' : 'primary'} disabled={!buttonEnabled} onClick={this.onNext}>
+                {primaryText}
+              </Button>
+            </Modal.Footer>
+          </>
+        )}
       </Modal>
     );
   }

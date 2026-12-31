@@ -33,7 +33,7 @@ Validation:
 - [x] Cooperative pause final interval, fixed paused time, hard-loss last-sample recovery, restart reset
 - [x] Queue, mix table and mixer ETA display via shared `RenderControls`; timing-only changes skip library refresh
 - [x] Deterministic clock/estimator tests (`api/test_timing.py`, frontend test)
-- [x] Commit
+- [x] Commit `41159ac`
 
 Validation:
 - `manage.py check`, `makemigrations --check --dry-run`: pass.
@@ -43,11 +43,17 @@ Validation:
 
 ## Milestone 3 — Batch song and folder submission
 
-- [ ] Durable per-item idempotency model/endpoint with rollback and cleanup
-- [ ] Deterministic multi-file/folder picker and shared mix controls
-- [ ] Sequential submit, summary and retry failures
-- [ ] Tests
-- [ ] Commit
+- [x] Durable per-item idempotency model/endpoint with rollback and cleanup (`0020_batch_submission`, `BatchSubmissionView`)
+- [x] Deterministic multi-file/folder picker and shared mix controls (`BatchUpload`, shared `SeparatorFormGroup`/`FissionForm`)
+- [x] Sequential submit, summary and retry failures
+- [x] Tests (`api/test_batch.py`, `frontend/test-batch-upload.js`, FissionForm batch case)
+- [x] Commit
+
+Validation:
+- `manage.py check` and `makemigrations --check --dry-run`: pass.
+- `manage.py test api.test_batch api.test_timing api.test_render_queue api.test_queue_reorder`: 27 tests pass.
+- `node test-render-queue.js`, `node test-batch-upload.js` and `npm run build`: pass.
+- `docs/batch-upload.md` documents the API, idempotency, rollback/cleanup and UI flow.
 
 ## Milestone 4 — Automatic stem loading
 

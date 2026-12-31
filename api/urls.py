@@ -27,6 +27,7 @@ urlpatterns = [
          views.SourceTrackRetrieveUpdateDestroyView.as_view()),
     path('api/source-track/file/', views.FileSourceTrackView.as_view()),
     path('api/source-track/youtube/', views.YTSourceTrackView.as_view()),
+    path('api/batch/items/', views.BatchSubmissionView.as_view()),
     path('api/mix/static/', views.StaticMixCreateView.as_view()),
     path('api/mix/static/<uuid:id>/',
          views.StaticMixRetrieveDestroyView.as_view()),

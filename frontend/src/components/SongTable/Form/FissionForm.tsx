@@ -15,6 +15,7 @@ interface Props {
   capability?: FissionCapability;
   numeric?: boolean;
   track?: SongData;
+  batch?: boolean;
   precision?: InferencePrecision;
   change: (model: Separator, options?: FissionOptions) => void;
   changePrecision: (precision: InferencePrecision) => void;
@@ -22,7 +23,7 @@ interface Props {
 
 export default class FissionForm extends React.Component<Props> {
   render(): JSX.Element | null {
-    const { model, capability, selection, track, change, precision, changePrecision } = this.props;
+    const { model, capability, selection, track, batch, change, precision, changePrecision } = this.props;
     if (!capability) {
       return null;
     }
@@ -40,7 +41,7 @@ export default class FissionForm extends React.Component<Props> {
           label: separatorLabelMap[m.separator] + ' · Static · ' + m.extra_info.join(' · '),
         })),
     ];
-    const canDereverb = track && (!track.is_youtube || inputs.length > 0);
+    const canDereverb = batch || Boolean(track && (!track.is_youtube || inputs.length > 0));
     return (
       <div className="mt-2">
         <Form.Label htmlFor="fission-model">Variant</Form.Label>
@@ -54,7 +55,7 @@ export default class FissionForm extends React.Component<Props> {
           <option value="stem_fission_large">Large 4-stem</option>
           {canDereverb && <option value="stem_fission_dereverb">Dereverb · isolated vocals</option>}
         </Form.Control>
-        {model === 'stem_fission_dereverb' && track && (
+        {model === 'stem_fission_dereverb' && (track || batch) && (
           <>
             <Form.Label className="mt-2" htmlFor="vocal-input">
               Isolated vocal input
@@ -70,12 +71,18 @@ export default class FissionForm extends React.Component<Props> {
               <option value="" disabled>
                 Choose isolated vocals
               </option>
-              {!track.is_youtube && <option value="isolated">Uploaded recording contains only vocals</option>}
-              {inputs.map((input, i) => (
-                <option key={input.id} value={input.id}>
-                  {i + 1}. {input.label}
-                </option>
-              ))}
+              {batch ? (
+                <option value="isolated">Uploaded files contain only isolated vocals</option>
+              ) : (
+                <>
+                  {!track.is_youtube && <option value="isolated">Uploaded recording contains only vocals</option>}
+                  {inputs.map((input, i) => (
+                    <option key={input.id} value={input.id}>
+                      {i + 1}. {input.label}
+                    </option>
+                  ))}
+                </>
+              )}
             </Form.Control>
           </>
         )}

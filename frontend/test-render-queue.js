@@ -134,6 +134,13 @@ const vocal = form('stem_fission_dereverb', ['medium', 'highest'], {
 assert.match(vocal, /isolated vocals/);
 assert.match(vocal, /dynamic\/m/);
 assert.doesNotMatch(vocal, /static\/n/);
+const batchVocal = renderToStaticMarkup(React.createElement(Fission, {
+  model: 'stem_fission_dereverb', batch: true, selection: { quality: 'medium' },
+  capability: { quality: ['medium', 'highest'], precisions: ['bf16', 'fp32'], default: 'bf16' },
+}));
+assert.match(batchVocal, /Uploaded files contain only isolated vocals/);
+assert.match(batchVocal, /Choose isolated vocals/);
+assert.doesNotMatch(batchVocal, /dynamic\//);
 assert.deepStrictEqual(partsFor('stem_fission_dereverb'), ['dry_vocals', 'reverb']);
 assert.deepStrictEqual(getMixModelPresentation({separator:'stem_fission_small',extra_info:['256 kbps','Medium']}),
   {label:'Stem Fission Small 4-stem',details:['MP3']});
