@@ -115,6 +115,7 @@ export default class StemPlaybackSession {
   private buffering = false;
   private resuming = false;
   private disposed = false;
+  private operationRevision = 0;
   private timer: any;
   private error?: string;
   private readonly options: PlaybackSessionOptions;
@@ -236,6 +237,7 @@ export default class StemPlaybackSession {
   }
 
   private fail(entry: Entry, message: string): void {
+    this.operationRevision++;
     this.error = message;
     this.desiredPlaying = false;
     this.buffering = false;
@@ -259,6 +261,7 @@ export default class StemPlaybackSession {
   }
 
   private beginBuffering(): void {
+    this.operationRevision++;
     const position = this.master()?.media.currentTime;
     if (typeof position === 'number' && Number.isFinite(position)) {
       this.elapsed = position;
@@ -287,15 +290,16 @@ export default class StemPlaybackSession {
       return;
     }
     this.resuming = true;
+    const operation = ++this.operationRevision;
     const target = this.duration > 0 ? clamp(this.elapsed, 0, this.duration) : Math.max(0, this.elapsed);
     this.entries.forEach(entry => {
       entry.media.currentTime = target;
       entry.media.muted = true;
       entry.media.playbackRate = 1;
     });
-    const started = await this.playAll();
+    const started = await this.playAll(operation);
     this.resuming = false;
-    if (this.disposed || !this.desiredPlaying || !started) {
+    if (this.disposed || operation !== this.operationRevision || !this.desiredPlaying || !started) {
       return;
     }
     this.buffering = false;
@@ -307,7 +311,7 @@ export default class StemPlaybackSession {
     this.emit();
   }
 
-  private async playAll(): Promise<boolean> {
+  private async playAll(operation: number): Promise<boolean> {
     let ok = true;
     const promises = this.entries.map(entry => {
       try {
@@ -329,7 +333,7 @@ export default class StemPlaybackSession {
       return Promise.resolve();
     });
     await Promise.all(promises);
-    return ok && !this.disposed && this.desiredPlaying;
+    return ok && !this.disposed && operation === this.operationRevision && this.desiredPlaying;
   }
 
   private isAbort(error: any): boolean {
@@ -340,6 +344,7 @@ export default class StemPlaybackSession {
     if (this.disposed || !this.ready || this.desiredPlaying) {
       return;
     }
+    const operation = ++this.operationRevision;
     this.desiredPlaying = true;
     this.error = undefined;
     const master = this.master();
@@ -355,6 +360,7 @@ export default class StemPlaybackSession {
       this.buffering = true;
       this.resuming = true;
       this.emit();
+      const primeOperation = operation;
       await Promise.all(
         this.entries.map(entry => {
           entry.media.currentTime = target;
@@ -375,6 +381,9 @@ export default class StemPlaybackSession {
               }
             })
             .then(() => {
+              if (primeOperation !== this.operationRevision || this.disposed) {
+                return;
+              }
               entry.media.pause();
               entry.media.muted = false;
               entry.media.playbackRate = 1;
@@ -382,7 +391,7 @@ export default class StemPlaybackSession {
         })
       );
       this.resuming = false;
-      if (this.disposed) {
+      if (this.disposed || operation !== this.operationRevision) {
         return;
       }
       if (this.desiredPlaying && this.allReadyToPlay()) {
@@ -397,9 +406,9 @@ export default class StemPlaybackSession {
     });
     this.buffering = true;
     this.resuming = true;
-    const started = await this.playAll();
+    const started = await this.playAll(operation);
     this.resuming = false;
-    if (this.disposed || !this.desiredPlaying || !started) {
+    if (this.disposed || operation !== this.operationRevision || !this.desiredPlaying || !started) {
       return;
     }
     this.buffering = false;
@@ -415,6 +424,7 @@ export default class StemPlaybackSession {
     if (this.disposed) {
       return;
     }
+    this.operationRevision++;
     this.desiredPlaying = false;
     this.buffering = false;
     this.resuming = false;
@@ -435,6 +445,7 @@ export default class StemPlaybackSession {
     if (this.disposed) {
       return;
     }
+    const operation = ++this.operationRevision;
     const target = this.duration > 0 ? clamp(seconds, 0, this.duration) : Math.max(0, seconds);
     this.elapsed = target;
     const wasPlaying = this.desiredPlaying;
@@ -564,6 +575,7 @@ export default class StemPlaybackSession {
   }
 
   private finish(): void {
+    this.operationRevision++;
     this.desiredPlaying = false;
     this.buffering = false;
     this.resuming = false;
@@ -581,6 +593,7 @@ export default class StemPlaybackSession {
     if (this.disposed) {
       return;
     }
+    this.operationRevision++;
     this.disposed = true;
     this.desiredPlaying = false;
     this.buffering = false;

@@ -344,6 +344,42 @@ function baselineToneImpulseSpread(drifts, impulse) {
   assert.ok(spread(delayed.mediaList) < 1e-9);
   delayed.session.dispose();
 
+  // A seek supersedes a pending start. A stale play promise may not unmute
+  // the fast stem while the replacement seek operation is still waiting.
+  const overlapping = buildSession(2, { readyState: 4, duration: 30 });
+  markReady(overlapping.mediaList);
+  let releaseOld;
+  let releaseReplacement;
+  const oldPlay = new Promise(resolve => { releaseOld = resolve; });
+  const replacementPlay = new Promise(resolve => { releaseReplacement = resolve; });
+  const overlapSlowMedia = overlapping.mediaList[1];
+  const normalOverlapPlay = overlapSlowMedia.play.bind(overlapSlowMedia);
+  let playNumber = 0;
+  overlapSlowMedia.play = () => {
+    playNumber += 1;
+    overlapSlowMedia.playCalls += 1;
+    overlapSlowMedia.paused = false;
+    if (playNumber === 1) {
+      return oldPlay;
+    }
+    if (playNumber === 2) {
+      return replacementPlay;
+    }
+    return normalOverlapPlay();
+  };
+  void overlapping.session.play();
+  await flush();
+  overlapping.session.seek(10);
+  await flush();
+  releaseOld();
+  await flush();
+  assert.ok(overlapping.mediaList.every(media => media.muted));
+  releaseReplacement();
+  await flush();
+  assert.ok(overlapping.mediaList.every(media => !media.muted));
+  assert.strictEqual(overlapping.session.getState().elapsed, 10);
+  overlapping.session.dispose();
+
   // Seeking exactly to the end stops instead of invoking media.play() there;
   // an explicit subsequent Play restarts from the beginning.
   const endSeek = buildSession(2, { readyState: 4, duration: 30 });
