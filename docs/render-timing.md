@@ -24,3 +24,7 @@ persisted high-water mark.
   `estimated` only with positive evidence; otherwise it is `calculating` while
   active (elapsed remains visible) or `unavailable` for paused/legacy jobs with
   no measured data. Completion is written only by successful publication.
+- Interrupted publishing is finalized at the persisted elapsed high-water mark
+  but is not added to completed stage-duration estimates, so a worker loss or
+  pause during publication cannot turn a short interruption into an apparently
+  completed publishing sample.

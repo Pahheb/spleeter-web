@@ -197,3 +197,15 @@ Review-fix commits:
 - `4ad382c` — pair folder helper without exposing host paths.
 - `00dd3f3` — fix frontend timing and optional track types.
 - `8668ef9` — make the queue migration test self-contained.
+- `4422ff1` — guard batch storage cleanup until a storage key is allocated;
+  bind filename to request identity.
+- `ede8964` — accept exact `eda59ae` and `cc05a95` adapter identities while
+  preserving weight and Fission evidence checks.
+- `59b70e3` — share helper pairing tokens across result components in browser
+  memory.
+- `1012349` — fence asynchronous playback operations so stale starts/seeks
+  cannot unmute or restart the monitor.
+- `5ea4703` — provide per-file removal for failed batch rows without clearing
+  successful submissions.
+- `fb850fc` — exclude interrupted publishing phases from completed-duration
+  ETA samples.

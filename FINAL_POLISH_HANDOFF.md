@@ -43,6 +43,19 @@ Completed feature commits:
 - `00dd3f3` — Medium: resolve frontend TypeScript diagnostics.
 - `8668ef9` — Make the queue migration regression test self-contained after
   full-suite `TransactionTestCase` flushing.
+- `4422ff1` — Prevent failed batch storage writes and database rollbacks from
+  deleting an existing same-named upload; include effective filename in replay
+  identity.
+- `ede8964` — Normalize exact `eda59ae` and `cc05a95` adapter identities while
+  preserving changed-weight and Fission pass evidence.
+- `59b70e3` — Share a paired helper bearer token across table and mixer result
+  components.
+- `1012349` — Fence pending stem play, seek and resume operations so stale
+  promises cannot unmute or start the monitor.
+- `5ea4703` — Add per-file removal for failed batch items and preserve successful
+  rows and idempotency keys.
+- `fb850fc` — Do not count interrupted publishing phases as completed ETA
+  duration samples.
 
 ## Validation completed
 

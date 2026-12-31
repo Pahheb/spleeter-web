@@ -96,6 +96,12 @@ public API continues to expose only relative eligibility metadata. This action
 is wired into completed static/dynamic rows in `MixTable` and the completed
 dynamic mixer header.
 
+The browser stores the paired bearer token in module memory, scoped to the
+normalized helper URL. It is reused by additional result components and remains
+available when navigating between the table and mixer. A `401` invalidates that
+cached session; the helper still consumes a pairing code once and a new code is
+required after helper restart or session expiry.
+
 ## Validation
 
 - `api/test_local_folder.py`: eligibility, additional stems, legacy/missing/

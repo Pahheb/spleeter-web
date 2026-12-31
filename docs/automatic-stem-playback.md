@@ -49,6 +49,9 @@ per-stem clock drift and aligned impulse crossings:
 - seek while playing with a stalled stem, and a mid-playback `waiting`
   interruption, freeze the group, resume from the saved position and remain
   aligned across a later impulse;
+- overlapping seek/start operations use a generation fence: a stale play
+  promise cannot unmute the group or start the monitor after a replacement
+  seek or resume operation has taken over;
 - paused seeks, natural end/reset, slow-stem priming, error handling, listener
   and source disposal, mix-change cleanup and removal of the manual load UI.
 
