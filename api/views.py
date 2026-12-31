@@ -405,9 +405,9 @@ def _flatten_errors(errors, prefix=None):
     return messages or ['Invalid request.']
 
 
-def _cleanup_source_file(source_file):
+def _cleanup_source_file(source_file, storage_allocated=False):
     try:
-        if source_file and source_file.file:
+        if storage_allocated and source_file and source_file.file:
             source_file.file.delete(save=False)
     except Exception:
         pass
@@ -420,8 +420,9 @@ def _batch_request_fingerprint(upload, kind, config):
         digest.update(chunk)
     upload.seek(0)
     normalized = json.dumps(config, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    filename = os.path.basename(str(upload.name or '')).strip()
     identity = json.dumps(
-        {'file_sha256': digest.hexdigest(), 'kind': kind, 'config': normalized},
+        {'filename': filename, 'file_sha256': digest.hexdigest(), 'kind': kind, 'config': normalized},
         sort_keys=True, separators=(',', ':'),
     )
     return hashlib.sha256(identity.encode('utf-8')).hexdigest()
@@ -476,6 +477,7 @@ class BatchSubmissionView(APIView):
         except (OSError, ValueError, TypeError):
             return JsonResponse({'status': 'error', 'errors': ['Could not read the uploaded file.']}, status=400)
         saved_file = None
+        storage_allocated = False
         try:
             with _batch_idempotency_lock(key):
                 with rq.locked() as queue:
@@ -494,7 +496,11 @@ class BatchSubmissionView(APIView):
                         raise _BatchError(_flatten_errors(source_serializer.errors))
                     saved_file = SourceFile(**source_serializer.validated_data)
                     source_upload = saved_file.file
-                    saved_file.file.save(source_upload.name, source_upload, save=False)
+                    try:
+                        saved_file.file.save(source_upload.name, source_upload, save=False)
+                        storage_allocated = True
+                    except (OSError, IOError) as exc:
+                        raise _BatchError(['Could not store the uploaded file.'], 500) from exc
                     saved_file.save(force_insert=True)
 
                     artist, title = saved_file.metadata()
@@ -534,14 +540,14 @@ class BatchSubmissionView(APIView):
                     BatchSubmission.objects.create(key=key, kind=kind, fingerprint=fingerprint, response=payload)
             return JsonResponse(payload, status=201)
         except _BatchError as exc:
-            _cleanup_source_file(saved_file)
+            _cleanup_source_file(saved_file, storage_allocated)
             return JsonResponse({'status': 'error', 'errors': exc.errors}, status=exc.status)
         except IntegrityError:
-            _cleanup_source_file(saved_file)
+            _cleanup_source_file(saved_file, storage_allocated)
             return JsonResponse({'status': 'error', 'errors': ['A mix with these options already exists.']},
                                 status=400)
         except Exception:
-            _cleanup_source_file(saved_file)
+            _cleanup_source_file(saved_file, storage_allocated)
             raise
 
 

@@ -148,6 +148,27 @@ class BatchSubmissionTests(TransactionTestCase):
         self.assertEqual(SourceTrack.objects.count(), 0)
         self.assertEqual(self.upload_files(), [])
 
+    def test_failed_storage_write_preserves_existing_same_named_file(self):
+        existing = self.root / 'uploads' / 'song.wav'
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b'existing')
+        with patch('django.core.files.storage.FileSystemStorage._save',
+                   side_effect=OSError('injected storage write failure')):
+            response = self.post(key=str(uuid.uuid4()), filename='song.wav')
+        self.assertEqual(response.status_code, 500, response.content)
+        self.assertTrue(existing.is_file())
+        self.assertEqual(existing.read_bytes(), b'existing')
+        self.assertEqual(SourceFile.objects.count(), 0)
+        self.assertEqual(SourceTrack.objects.count(), 0)
+
+    def test_idempotency_filename_is_effective_request_identity(self):
+        key = str(uuid.uuid4())
+        first = self.post(key=key, filename='one.wav')
+        self.assertEqual(first.status_code, 201, first.content)
+        renamed = self.post(key=key, filename='two.wav')
+        self.assertEqual(renamed.status_code, 409, renamed.content)
+        self.assertIn('different request', renamed.json()['errors'][0])
+
     def test_shared_static_config_for_multiple_files(self):
         config = {
             'separator': 'deformer',
