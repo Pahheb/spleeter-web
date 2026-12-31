@@ -118,6 +118,7 @@ class ReorderMigrationTests(TransactionTestCase):
         executor.migrate(old)
         try:
             apps = executor.loader.project_state(old).apps
+            apps.get_model('api', 'RenderQueue').objects.create()
             source = apps.get_model('api', 'SourceFile').objects.create()
             track = apps.get_model('api', 'SourceTrack').objects.create(source_file=source)
             mix = apps.get_model('api', 'DynamicMix').objects.create(source_track=track, separator='deformer')
