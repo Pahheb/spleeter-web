@@ -7,6 +7,7 @@ export interface PlaybackStem {
 
 export interface PlaybackMedia {
   src: string;
+  crossOrigin: string | null;
   preload: string;
   currentTime: number;
   readonly duration: number;
@@ -55,6 +56,10 @@ export const SYNC_TOLERANCE = 0.005;
 export const HARD_RESYNC = 0.05;
 export const MAX_RATE_NUDGE = 0.02;
 export const MONITOR_INTERVAL_MS = 50;
+
+function isPartId(id: string): id is PartId {
+  return Object.prototype.hasOwnProperty.call(labels, id);
+}
 
 function clamp(value: number, low: number, high: number): number {
   return Math.max(low, Math.min(high, value));
@@ -132,6 +137,7 @@ export default class StemPlaybackSession {
       this.attach(entry, 'ended', () => this.onEnded(entry));
       this.attach(entry, 'error', () => this.onError(entry));
       media.preload = 'auto';
+      media.crossOrigin = 'anonymous';
       media.volume = 1;
       media.muted = false;
       media.playbackRate = 1;
@@ -237,6 +243,7 @@ export default class StemPlaybackSession {
     this.stopMonitor();
     this.entries.forEach(item => {
       item.media.pause();
+      item.media.muted = false;
       item.media.playbackRate = 1;
     });
     this.emit();
@@ -283,6 +290,7 @@ export default class StemPlaybackSession {
     const target = this.duration > 0 ? clamp(this.elapsed, 0, this.duration) : Math.max(0, this.elapsed);
     this.entries.forEach(entry => {
       entry.media.currentTime = target;
+      entry.media.muted = true;
       entry.media.playbackRate = 1;
     });
     const started = await this.playAll();
@@ -292,6 +300,9 @@ export default class StemPlaybackSession {
     }
     this.buffering = false;
     this.forceAlign();
+    this.entries.forEach(entry => {
+      entry.media.muted = false;
+    });
     this.startMonitor();
     this.emit();
   }
@@ -347,6 +358,7 @@ export default class StemPlaybackSession {
       await Promise.all(
         this.entries.map(entry => {
           entry.media.currentTime = target;
+          entry.media.muted = true;
           entry.media.playbackRate = 1;
           let result: Promise<void> | undefined;
           try {
@@ -364,6 +376,7 @@ export default class StemPlaybackSession {
             })
             .then(() => {
               entry.media.pause();
+              entry.media.muted = false;
               entry.media.playbackRate = 1;
             });
         })
@@ -379,8 +392,10 @@ export default class StemPlaybackSession {
     }
     this.entries.forEach(entry => {
       entry.media.currentTime = target;
+      entry.media.muted = true;
       entry.media.playbackRate = 1;
     });
+    this.buffering = true;
     this.resuming = true;
     const started = await this.playAll();
     this.resuming = false;
@@ -389,6 +404,9 @@ export default class StemPlaybackSession {
     }
     this.buffering = false;
     this.forceAlign();
+    this.entries.forEach(entry => {
+      entry.media.muted = false;
+    });
     this.startMonitor();
     this.emit();
   }
@@ -407,6 +425,7 @@ export default class StemPlaybackSession {
     }
     this.entries.forEach(entry => {
       entry.media.pause();
+      entry.media.muted = false;
       entry.media.playbackRate = 1;
     });
     this.emit();
@@ -419,9 +438,24 @@ export default class StemPlaybackSession {
     const target = this.duration > 0 ? clamp(seconds, 0, this.duration) : Math.max(0, seconds);
     this.elapsed = target;
     const wasPlaying = this.desiredPlaying;
+    if (this.duration > 0 && target >= this.duration - 0.01) {
+      this.desiredPlaying = false;
+      this.buffering = false;
+      this.resuming = false;
+      this.stopMonitor();
+      this.entries.forEach(entry => {
+        entry.media.pause();
+        entry.media.currentTime = target;
+        entry.media.muted = false;
+        entry.media.playbackRate = 1;
+      });
+      this.emit();
+      return;
+    }
     this.entries.forEach(entry => {
       entry.media.pause();
       entry.media.currentTime = target;
+      entry.media.muted = false;
       entry.media.playbackRate = 1;
     });
     if (wasPlaying) {
@@ -446,7 +480,12 @@ export default class StemPlaybackSession {
 
   setGains(gains: Partial<Record<PartId, number>>): void {
     Object.keys(gains).forEach(key => {
-      this.setGain(key as PartId, gains[key] as number);
+      if (isPartId(key)) {
+        const gain = gains[key];
+        if (gain !== undefined) {
+          this.setGain(key, gain);
+        }
+      }
     });
   }
 

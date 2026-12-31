@@ -13,9 +13,13 @@ controls are gone.
   every stem into a full Web Audio buffer.
 - Metadata is collected from every stem. Play is enabled when all stems have
   reported metadata/duration, and duration is the largest stem duration.
+- Media elements set `crossOrigin="anonymous"` before assigning their source so
+  CORS-enabled cloud media remains loadable on pages using COEP isolation.
 - Play, pause and seek are group operations. Playback starts every ready stem
-  from the same session position in one synchronous pass, then monitors the
-  shared clock every 50 ms.
+  muted from the same session position, waits until every `play()` promise has
+  settled, aligns the clocks, then unmutes the group. This prevents a ready stem
+  from becoming audible while another is still starting. The session monitors
+  the shared clock every 50 ms.
 - Alignment compares each stem's `currentTime` with the first stem. Drift up to
   5 ms is ignored; larger drift is corrected with a small temporary playback-rate
   nudge (bounded to ±2%) so small drift is inaudible; drift over 50 ms is hard
@@ -39,6 +43,9 @@ per-stem clock drift and aligned impulse crossings:
 - a 300-second 12-stem fixture tracks impulse crossings at 60 seconds and keeps
   position/impulse spread under 12 ms, compared with the much larger drift of
   the old independent/Tone.js-style baseline;
+- delayed `play()` completion keeps the group muted until alignment, CORS mode
+  is set before loading, and seeking exactly to the end stops instead of
+  restarting playback;
 - seek while playing with a stalled stem, and a mid-playback `waiting`
   interruption, freeze the group, resume from the saved position and remain
   aligned across a later impulse;
@@ -54,3 +61,7 @@ docker run --rm --entrypoint sh \
   -w /webapp/frontend spleeter-local/frontend:quality-v2 \
   -c 'node test-playback.js'
 ```
+
+The test uses deterministic media doubles; it does not capture real browser
+audio or exercise a cross-origin COEP deployment. Validate those deployment
+conditions separately when configuring a cloud media origin.

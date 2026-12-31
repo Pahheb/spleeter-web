@@ -23,6 +23,7 @@ const SAMPLE_RATE = 48000;
 class FakeMedia {
   constructor(url, options = {}) {
     this._src = '';
+    this.crossOrigin = null;
     this.preload = '';
     this._currentTime = 0;
     this.duration = options.duration ?? 300;
@@ -130,6 +131,7 @@ function buildSession(count, options = {}) {
       const index = mediaList.length;
       const media = new FakeMedia(url, {
         duration: options.duration ?? 300,
+        readyState: options.readyState ?? 0,
         driftFactor: options.drifts ? options.drifts[index] : 0,
         stallOnSeek: options.stallOnSeek === undefined ? false : options.stallOnSeek === index,
       });
@@ -229,6 +231,7 @@ function baselineToneImpulseSpread(drifts, impulse) {
   const twelve = buildSession(12, { drifts: driftFactors, duration: 300 });
   assert.strictEqual(twelve.session.mediaCount, 12);
   markReady(twelve.mediaList);
+  assert.ok(twelve.mediaList.every(media => media.crossOrigin === 'anonymous'));
   await flush();
   assert.strictEqual(twelve.session.getState().ready, true);
   assert.strictEqual(twelve.session.getState().duration, 300);
@@ -309,6 +312,51 @@ function baselineToneImpulseSpread(drifts, impulse) {
   assert.strictEqual(stalled.session.getState().playing, false);
   assert.strictEqual(stalled.session.getState().elapsed, 0);
   assert.ok(stalled.mediaList.every(media => media.currentTime === 0));
+
+  // A fast play promise must not make one stem audible while another is still
+  // resolving. Muted playback is aligned before the group becomes audible.
+  const delayed = buildSession(2, { readyState: 4, duration: 30 });
+  markReady(delayed.mediaList);
+  let releaseSlowPlay;
+  const slowPlay = new Promise(resolve => { releaseSlowPlay = resolve; });
+  const slowMedia = delayed.mediaList[1];
+  const normalPlay = slowMedia.play.bind(slowMedia);
+  let holdFirstPlay = true;
+  slowMedia.play = () => {
+    if (holdFirstPlay) {
+      holdFirstPlay = false;
+      slowMedia.playCalls += 1;
+      slowMedia.paused = false;
+      return slowPlay;
+    }
+    return normalPlay();
+  };
+  const delayedStart = delayed.session.play();
+  await flush();
+  assert.strictEqual(delayed.session.getState().buffering, true);
+  assert.ok(delayed.mediaList.every(media => media.muted));
+  assert.ok(delayed.mediaList.every(media => !media.paused));
+  delayed.mediaList[0].currentTime = 2;
+  releaseSlowPlay();
+  await delayedStart;
+  assert.strictEqual(delayed.session.getState().buffering, false);
+  assert.ok(delayed.mediaList.every(media => !media.muted));
+  assert.ok(spread(delayed.mediaList) < 1e-9);
+  delayed.session.dispose();
+
+  // Seeking exactly to the end stops instead of invoking media.play() there;
+  // an explicit subsequent Play restarts from the beginning.
+  const endSeek = buildSession(2, { readyState: 4, duration: 30 });
+  markReady(endSeek.mediaList);
+  await endSeek.session.play();
+  endSeek.session.seek(30);
+  assert.strictEqual(endSeek.session.getState().playing, false);
+  assert.strictEqual(endSeek.session.getState().elapsed, 30);
+  assert.ok(endSeek.mediaList.every(media => media.paused));
+  await endSeek.session.play();
+  assert.strictEqual(endSeek.session.getState().playing, true);
+  assert.ok(endSeek.mediaList.every(media => media.currentTime === 0));
+  endSeek.session.dispose();
 
   // Priming when not all stems are ready waits for the slowest canplay event.
   const slow = buildSession(4, { drifts: driftFactors.slice(0, 4) });
