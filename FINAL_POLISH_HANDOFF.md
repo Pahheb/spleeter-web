@@ -52,6 +52,8 @@ Completed feature commits:
 - Backend scripts: `scripts.test_folder_helper` + `scripts.test_quality_campaign`
   = 12 tests pass; `scripts.test_render_recovery` pass;
   `scripts.test_queue_reorder_races` pass with separate SQLite connections.
+  The helper suite's 11 tests passed in a prior run; a later redundant Docker
+  rerun was permission-denied and was not retried.
 - Frontend: `node test-render-queue.js`, `node test-batch-upload.js`,
   `node test-playback.js`, `node test-folder-action.js`, TypeScript
   `--noEmit` and `npm run build` pass in `spleeter-local/frontend:quality-v2`
@@ -80,6 +82,9 @@ Completed feature commits:
 - Full manual browser GUI interaction was not automated; deterministic frontend
   tests, production build, and preview HTTP/media/helper integration checks
   cover the behavior.
+- A headless Chromium async-page probe was permission-denied and not retried.
+  This is separate from real browser audio capture and cross-origin COEP
+  validation, which also remain unrun.
 - Preview containers remain running for inspection at loopback ports
   `18582/18583` with helper data under the dedicated preview root. Stop only
   the `spleeter-final-polish` Compose project when no longer needed.
