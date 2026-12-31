@@ -165,3 +165,33 @@ Validation:
   and canonical settings; concurrent same-key requests serialize, retries keep
   the original settings, and storage cleanup owns the file before source INSERT.
   Backend batch tests (8) and frontend batch retry tests pass.
+- [x] High — local-folder credentials and host paths: Django now returns only
+  non-secret helper availability and media-relative eligibility metadata, with
+  no-store headers. The helper pairs through a short-lived one-use console
+  code, keeps its eight-hour session token in memory, and returns absolute paths
+  only through its authenticated fallback endpoint. API, helper and frontend
+  regression suites pass.
+- [x] Medium — frontend TypeScript diagnostics: playback gain keys are narrowed
+  to known stem IDs; the stage-only ETA state is represented in the model;
+  history rows pass the required reorderable snapshot; and optional track
+  access is guarded. `tsc --noEmit` and production build pass.
+- [ ] High — real-browser media capture under cross-origin COEP was not
+  automated. Deterministic playback tests cover delayed startup, CORS mode
+  ordering, buffering, seek/end behavior and alignment; see
+  `docs/automatic-stem-playback.md` for the validation boundary.
+- [x] Full Django API suite: 135 tests pass, 40 skipped. The queue rank
+  migration test now seeds the pre-migration queue row itself, avoiding
+  dependence on prior `TransactionTestCase` data-migration state.
+- [x] `manage.py check`, `makemigrations --check --dry-run`, frontend
+  `tsc --noEmit`, four focused frontend test scripts, production build and
+  `git diff --check` pass. The only Django system-check warning is the existing
+  missing `/webapp/frontend/assets` directory.
+
+Review-fix commits:
+- `a16d2a2` — freeze abandoned render timing at durable samples.
+- `07eacf7` — label partial render ETA evidence.
+- `d344309` — bind batch retries to their original request.
+- `c22b92a` — keep synchronized stems muted until aligned.
+- `4ad382c` — pair folder helper without exposing host paths.
+- `00dd3f3` — fix frontend timing and optional track types.
+- `8668ef9` — make the queue migration test self-contained.

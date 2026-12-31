@@ -33,18 +33,29 @@ Completed feature commits:
   launched after the short probe interval, add regression coverage and document
   the behavior.
 - Final documentation commit — this plan/progress/handoff update.
+- `a16d2a2` — High: freeze abandoned render timing at durable samples.
+- `07eacf7` — Medium: label partial render ETA evidence.
+- `d344309` — Medium: bind batch retries to their original request.
+- `c22b92a` — High: keep synchronized stems muted until aligned; set anonymous
+  CORS before media source assignment and stop cleanly at exact end seeks.
+- `4ad382c` — High: replace API-exposed folder credentials/paths with
+  one-time helper pairing and authenticated path fallback.
+- `00dd3f3` — Medium: resolve frontend TypeScript diagnostics.
+- `8668ef9` — Make the queue migration regression test self-contained after
+  full-suite `TransactionTestCase` flushing.
 
 ## Validation completed
 
 - Backend: `manage.py check` pass (expected existing staticfiles warning for
   missing `/webapp/frontend/assets`); `makemigrations --check --dry-run` no
-  changes; `manage.py test api -v 1` = 124 tests pass, 38 skipped.
+  changes; `manage.py test api -v 1` = 135 tests pass, 40 skipped.
 - Backend scripts: `scripts.test_folder_helper` + `scripts.test_quality_campaign`
   = 12 tests pass; `scripts.test_render_recovery` pass;
   `scripts.test_queue_reorder_races` pass with separate SQLite connections.
 - Frontend: `node test-render-queue.js`, `node test-batch-upload.js`,
-  `node test-playback.js`, `node test-folder-action.js` and `npm run build` pass
-  in `spleeter-local/frontend:quality-v2` with `--entrypoint sh`.
+  `node test-playback.js`, `node test-folder-action.js`, TypeScript
+  `--noEmit` and `npm run build` pass in `spleeter-local/frontend:quality-v2`
+  with `--entrypoint sh`.
 - Isolated preview: project `spleeter-final-polish`, tag `final-polish-4c39600`,
   dedicated storage under `.worktrees/perfdata/final-polish/`, loopback ports
   `127.0.0.1:18582/18583`, helper port `18766`, DeFormer `s` model copied.
@@ -101,6 +112,20 @@ retries, and removes a stored upload when the source INSERT fails. Backend batch
 tests (8) and frontend batch retry tests pass. Migration `0021` adds the request
 fingerprint; older records receive an empty fingerprint and mismatched replays
 are rejected rather than being accepted without verifiable request identity.
+
+The local-folder API now returns only non-secret helper availability and
+media-relative eligibility metadata, with `Cache-Control: no-store`; it never
+returns a helper credential or absolute host path. The desktop helper prints a
+single-use 120-second pairing code, keeps the eight-hour token in memory, and
+returns an absolute path only through its authenticated `/path` endpoint for
+the copy fallback. API (9), helper (11), and frontend folder-action tests pass.
+The three outstanding frontend type errors are fixed, and `tsc --noEmit`
+passes.
+
+The deterministic playback suite does not perform real browser audio capture
+or exercise a cross-origin COEP deployment. That validation remains a
+deployment-specific follow-up; the CORS mode ordering and delayed synchronized
+startup are covered by the playback regression tests.
 
 ## Validation environment
 
