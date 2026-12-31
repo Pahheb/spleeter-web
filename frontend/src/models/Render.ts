@@ -1,4 +1,11 @@
 export type RenderAction = 'pause' | 'resume' | 'cancel' | 'restart';
+export interface RenderTiming {
+  elapsed_ms: number;
+  eta_seconds: number | null;
+  eta_state: 'estimated' | 'calculating' | 'unavailable' | 'complete';
+  stage: string;
+  progress_fraction?: number | null;
+}
 export interface RenderJob {
   id: string;
   source: string;
@@ -16,6 +23,7 @@ export interface RenderJob {
   total: number;
   committed: number;
   actions: RenderAction[];
+  timing?: RenderTiming;
 }
 export interface QueueState {
   generation: string;

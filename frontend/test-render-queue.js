@@ -12,10 +12,26 @@ require.extensions['.tsx'] = (module, filename) => {
 };
 require.extensions['.ts'] = require.extensions['.tsx'];
 const {
-  default: Queue, describe, RenderControls, sendAction, sendReorder, isReorderable, ReorderConflict,
+  default: Queue, describe, formatTiming, formatDuration, RenderControls,
+  sendAction, sendReorder, isReorderable, ReorderConflict,
 } = require('./src/components/RenderQueue');
 const job = { sequence: 3, status: 'Paused', reason: 'manual', total: 4, progress: 25, actions: ['resume', 'cancel'] };
 assert.strictEqual(describe(job), 'Paused by you · 25%');
+assert.strictEqual(formatDuration(3725), '1:02:05');
+const runningTiming = {
+  ...job, status: 'In Progress', actions: ['pause', 'cancel'],
+  timing: { elapsed_ms: 65000, eta_seconds: 125.4, eta_state: 'estimated', stage: 'inferring' },
+};
+assert.strictEqual(formatTiming(runningTiming), 'Elapsed 1:05 · ETA ~2:05');
+const runningMarkup = renderToStaticMarkup(React.createElement(RenderControls, { job: runningTiming }));
+assert.match(runningMarkup, /Elapsed 1:05 · ETA ~2:05/);
+assert.match(renderToStaticMarkup(React.createElement(RenderControls, {
+  job: { ...runningTiming, timing: { ...runningTiming.timing, eta_state: 'calculating', eta_seconds: null } },
+})), /ETA Calculating…/);
+assert.match(renderToStaticMarkup(React.createElement(RenderControls, {
+  job: { ...runningTiming, timing: { elapsed_ms: 1000, eta_state: 'unavailable', eta_seconds: null, stage: 'loading' } },
+})), /ETA Unavailable/);
+assert.strictEqual(formatTiming(job), '');
 assert.match(describe({ ...job, reason: 'interrupted' }), /interruption/);
 const buttons = renderToStaticMarkup(React.createElement(RenderControls, { job }));
 assert.match(buttons, /Resume/);

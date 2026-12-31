@@ -7,7 +7,7 @@ import demucs.apply
 from demucs.apply import apply_model, BagOfModels, TensorChunk
 import torch
 
-from api import native_cache
+from api import native_cache, timing
 from api.performance import Inference
 
 
@@ -140,6 +140,7 @@ def separate(adapter, model, source, wave):
         session.verify()
 
     def compute():
+        timing.stage(timing.attempt_of(adapter), 'inferring')
         ref = wave.mean(0)
         std = ref.std(unbiased=ref.numel() > 1)
         if std.item() == 0:
@@ -152,8 +153,19 @@ def separate(adapter, model, source, wave):
             raise RuntimeError('Demucs returned non-finite samples')
         return {name: data.numpy() for name, data in zip(names, result)}
 
-    values = (native_cache.cached(key, names, frames, compute)
-              if native_cache.enabled(policy) else compute())
+    if native_cache.enabled(policy):
+        computed = False
+
+        def run():
+            nonlocal computed
+            computed = True
+            return compute()
+
+        values = native_cache.cached(key, names, frames, run)
+        if not computed:
+            timing.cache(timing.attempt_of(adapter), 1, 0)
+    else:
+        values = compute()
     if session:
         session.boundary()
     return torch.stack([torch.from_numpy(values[name]) for name in names])

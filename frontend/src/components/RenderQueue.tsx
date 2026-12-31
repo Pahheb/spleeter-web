@@ -69,6 +69,49 @@ export function describe(job: RenderJob): string {
   return job.status + (reason && job.status === 'Paused' ? ' ' + reason : '') + progress;
 }
 
+export function formatDuration(seconds: number): string {
+  const rounded = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor((rounded % 3600) / 60);
+  const secs = rounded % 60;
+  const pad = (value: number) => (value < 10 ? '0' + value : String(value));
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(secs)}` : `${minutes}:${pad(secs)}`;
+}
+
+export function formatTiming(job: RenderJob): string {
+  const timing = job.timing;
+  if (!timing) {
+    return '';
+  }
+  const active = job.status === 'In Progress' || job.status === 'Pausing';
+  if (!timing.elapsed_ms && !active) {
+    return '';
+  }
+  const elapsed = 'Elapsed ' + formatDuration(timing.elapsed_ms / 1000);
+  if (job.status === 'Completed' || timing.eta_state === 'complete' && job.status !== 'In Progress') {
+    return elapsed;
+  }
+  if (timing.eta_state === 'estimated' && typeof timing.eta_seconds === 'number') {
+    const eta = Math.max(1, Math.round(timing.eta_seconds));
+    return `${elapsed} · ETA ~${formatDuration(eta)}`;
+  }
+  if (timing.eta_state === 'calculating') {
+    return `${elapsed} · ETA Calculating…`;
+  }
+  if (active || timing.elapsed_ms > 0) {
+    return `${elapsed} · ETA Unavailable`;
+  }
+  return '';
+}
+
+function withoutTiming(jobs: RenderJob[]): unknown[] {
+  return jobs.map(job => {
+    const copy: RenderJob = { ...job };
+    delete copy.timing;
+    return copy;
+  });
+}
+
 interface ControlProps {
   job: RenderJob;
   onCancel?: () => void;
@@ -108,11 +151,12 @@ export class RenderControls extends React.Component<ControlProps, { busy: boolea
 
   render(): JSX.Element {
     const { job } = this.props;
+    const timing = formatTiming(job);
     return (
       <div>
         <div className="d-flex flex-wrap align-items-center">
           <small className="mr-2" title={'Queue position ' + job.sequence}>
-            {describe(job)}
+            {describe(job)}{timing ? ' · ' + timing : ''}
           </small>
           {(this.state.busy || job.status === 'Pausing') && <Spinner size="sm" animation="border" />}
           {job.actions.map(action => (
@@ -188,7 +232,7 @@ export default class RenderQueue extends React.Component<Props, State> {
         return;
       }
       const previous = this.state.queue;
-      if (previous && JSON.stringify(previous.jobs) !== JSON.stringify(queue.jobs)) {
+      if (previous && JSON.stringify(withoutTiming(previous.jobs)) !== JSON.stringify(withoutTiming(queue.jobs))) {
         this.props.refresh();
       }
       this.setState({ queue, error: '' });

@@ -12,7 +12,7 @@ from omegaconf import OmegaConf
 from spleeter.audio.adapter import AudioAdapter
 from tqdm import tqdm
 
-from api import native_cache
+from api import native_cache, timing
 from api.models import OutputFormat
 from api.performance import Inference, positive
 from api.util import output_format_to_ext, is_output_format_lossy
@@ -167,6 +167,7 @@ class BSRoformerSeparator:
         
     def get_model(self):
         """Load BS-RoFormer model from checkpoint."""
+        timing.stage(timing.attempt_of(self), 'loading')
         self._prepare()
         # Convert config to dict and handle tuple conversion
         model_config = OmegaConf.to_container(self.config.model, resolve=True)
@@ -219,6 +220,7 @@ class BSRoformerSeparator:
         :return: Dictionary mapping stem names to separated audio arrays
         """
         device = self.device
+        timing.stage(timing.attempt_of(self), 'inferring')
         
         # Get inference parameters from config
         C, step, fade_size = self.geometry()
@@ -377,6 +379,7 @@ class BSRoformerSeparator:
         return output
 
     def _sources(self, input_path, names=None):
+        timing.stage(timing.attempt_of(self), 'preparing')
         waveform, _ = self.audio_adapter.load(str(input_path), sample_rate=self.sample_rate)
         mix = waveform.T
         cache = native_cache.enabled(self.performance)
@@ -408,7 +411,17 @@ class BSRoformerSeparator:
             self.session.verify()
         if not cache:
             return self.demix(mix, self.get_model(), names)
-        return native_cache.cached(key, self.STEM_NAMES, mix.shape[-1], lambda: self.demix(mix, self.get_model()))
+        computed = False
+
+        def compute():
+            nonlocal computed
+            computed = True
+            return self.demix(mix, self.get_model())
+
+        values = native_cache.cached(key, self.STEM_NAMES, mix.shape[-1], compute)
+        if not computed:
+            timing.cache(timing.attempt_of(self), 1, 0)
+        return values
 
     def create_static_mix(self, parts: Dict[str, bool], input_path: str, output_path: Path):
         """
@@ -423,6 +436,7 @@ class BSRoformerSeparator:
         selected = [name for key in parts if parts[key] and key in groups for name in groups[key]]
         names = selected if os.getenv('SELECTIVE_DECODING', '1') == '1' else None
         sources = self._sources(input_path, names)
+        timing.stage(timing.attempt_of(self), 'encoding')
         output_sources = self._get_output_stems(sources, parts)
 
         if self.device == 'cuda':
@@ -457,6 +471,7 @@ class BSRoformerSeparator:
         output_path = Path(output_path)
         
         sources_6 = self._sources(input_path)
+        timing.stage(timing.attempt_of(self), 'encoding')
         
         # Get output stems based on stem_mode
         output_sources = self._get_output_stems(sources_6)
@@ -466,9 +481,11 @@ class BSRoformerSeparator:
             torch.cuda.empty_cache()
         
         # Export all stems
-        for stem_name, source in output_sources.items():
+        stems_list = list(output_sources.items())
+        for position, (stem_name, source) in enumerate(stems_list):
             if self.session:
                 self.session.boundary()
+            timing.stage_progress(timing.attempt_of(self), position, len(stems_list))
             # Convert to (samples, channels) for saving
             source_transposed = source.T
             filename = f'{stem_name}.{self.audio_format}'
@@ -477,3 +494,4 @@ class BSRoformerSeparator:
             print(f'Exporting {filename}...')
             self.audio_adapter.save(str(stem_path), source_transposed, self.sample_rate,
                                     self.audio_format, self.audio_bitrate)
+            timing.stage_progress(timing.attempt_of(self), position + 1, len(stems_list))

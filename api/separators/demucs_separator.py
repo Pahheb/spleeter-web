@@ -10,6 +10,7 @@ from django.conf import settings
 from spleeter.audio.adapter import AudioAdapter
 from api.models import OutputFormat
 
+from api import timing
 from api.util import output_format_to_ext, is_output_format_lossy
 
 """
@@ -43,6 +44,7 @@ class DemucsSeparator:
         self.segment = int(settings.DEMUCS_SEGMENT_SIZE) if settings.DEMUCS_SEGMENT_SIZE else None
 
     def get_model(self):
+        timing.stage(timing.attempt_of(self), 'loading')
         torch.hub.set_dir(str(self.model_dir))
         try:
             model = get_model(self.model_name, self.repo)
@@ -62,6 +64,7 @@ class DemucsSeparator:
     def apply_model(self, model, input_path: Path):
         """Applies model to waveform file"""
         print(f"Separating track {input_path}")
+        timing.stage(timing.attempt_of(self), 'preparing')
         wav = load_track(input_path, model.audio_channels, model.samplerate)
 
         if self.quality:
@@ -98,6 +101,7 @@ class DemucsSeparator:
         model = self.get_model()
 
         raw_sources = self.apply_model(model, input_path)
+        timing.stage(timing.attempt_of(self), 'encoding')
 
         final_source = None
 
@@ -125,9 +129,13 @@ class DemucsSeparator:
 
         model = self.get_model()
         raw_sources = self.apply_model(model, input_path)
+        timing.stage(timing.attempt_of(self), 'encoding')
 
         # Do not fork another pool after initializing an accelerator.
-        for source, name in zip(raw_sources, model.sources):
+        sources = list(zip(raw_sources, model.sources))
+        for position, (source, name) in enumerate(sources):
+            timing.stage_progress(timing.attempt_of(self), position, len(sources))
             filename = output_path / f'{name}.{self.audio_format}'
             self.audio_adapter.save(str(filename), source.cpu().T.numpy(), self.sample_rate,
                                     self.audio_format, self.audio_bitrate)
+            timing.stage_progress(timing.attempt_of(self), position + 1, len(sources))

@@ -8,6 +8,7 @@ from django.utils import timezone
 from rest_framework.views import APIView
 
 from . import render_queue as rq
+from . import timing
 from .models import RenderJob as Job, RenderQueue
 
 
@@ -27,7 +28,8 @@ def summary(job):
                 separator=spec['separator'], source=job.source_id, status=job.status,
                 reason=job.reason, error=job.error, restart_required=job.restart_required,
                 resumable=job.resumable, progress=progress, committed=job.committed, total=job.total,
-                actions=actions, created=job.created, updated=job.updated, finished=job.finished)
+                timing=timing.estimate(job), actions=actions, created=job.created,
+                updated=job.updated, finished=job.finished)
 
 
 @transaction.atomic

@@ -93,6 +93,8 @@ def output_name(mix, part, ext):
 def publish(job, mix, outputs, ext):
     """Publish a complete validated set. Local folders move as one unit."""
     from . import render_queue as rq
+    from . import timing
+    timing.stage(job.attempt, 'publishing')
     from .models import RenderJob as Job
     import subprocess
     from .native_cache import digest
@@ -146,8 +148,11 @@ def publish(job, mix, outputs, ext):
                 else:
                     DynamicMixStem.objects.create(mix=mix, name=key, file=name)
             now = timezone.now()
+            current = Job.objects.get(pk=job.pk)
+            timing.freeze(current, 'completed')
             type(mix).objects.filter(pk=mix.pk).update(**fields, status=TaskStatus.DONE, date_finished=now)
-            Job.objects.filter(pk=job.pk).update(status=Job.DONE, attempt=None, updated=now, finished=now)
+            Job.objects.filter(pk=job.pk).update(status=Job.DONE, attempt=None, updated=now, finished=now,
+                                                 elapsed_ms=current.elapsed_ms, timing=current.timing)
             job.batches.all().delete()
         published.clear()
         rq.discard(job.storage)

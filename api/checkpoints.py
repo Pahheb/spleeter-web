@@ -13,6 +13,7 @@ import numpy as np
 from django.utils import timezone
 
 from . import render_queue as rq
+from . import timing
 from .models import RenderJob as Job
 from .native_cache import digest
 
@@ -170,6 +171,7 @@ class Checkpoint:
                     execution=plan, total=len(plan['starts'])):
                 raise rq.Interrupted()
             job.execution, job.total = plan, len(plan['starts'])
+        timing.stage(self.attempt, 'inferring')
         # Demucs shifts and ensemble members occupy adjacent, disjoint sample ranges.
         # Keep only one stream in RAM, even for four shifts of a four-member bag.
         self.saved_regions = list(regions(job))
@@ -245,6 +247,7 @@ class Checkpoint:
             fault('manifest')
         fault('committed')
         job.committed = next_window
+        timing.progress(self.attempt, next_window, job.total)
         for stale in job.batches.order_by('-next_window').values_list('tail', flat=True)[2:3]:
             if stale and NAME.fullmatch(stale):
                 (self.folder / stale).unlink(missing_ok=True)

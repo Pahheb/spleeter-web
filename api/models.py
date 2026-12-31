@@ -695,6 +695,8 @@ class RenderJob(models.Model):
     storage = models.UUIDField(default=uuid.uuid4)
     committed = models.PositiveIntegerField(default=0)
     total = models.PositiveIntegerField(default=0)
+    elapsed_ms = models.PositiveBigIntegerField(default=0)
+    timing = models.JSONField(default=dict, blank=True)
     created = models.DateTimeField(auto_now_add=True)
     started = models.DateTimeField(null=True)
     updated = models.DateTimeField(auto_now=True)

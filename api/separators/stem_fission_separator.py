@@ -3,7 +3,7 @@ import logging
 from pathlib import Path
 import subprocess
 
-from api import fission as sf
+from api import fission as sf, timing
 
 LOG = logging.getLogger(__name__)
 
@@ -25,10 +25,11 @@ def decode(source):
     return torch.from_numpy(array), int(stream['sample_rate'])
 
 
-def encode(target, results, rate, bitrate, boundary):
+def encode(target, results, rate, bitrate, boundary, attempt=None):
     from api.util import output_format_to_ext
     import torch
 
+    timing.stage(attempt, 'encoding')
     ext = output_format_to_ext(bitrate)
     peak = 0.
     for value in results.values():
@@ -38,18 +39,21 @@ def encode(target, results, rate, bitrate, boundary):
     scale = max(1., peak / .999999) if ext != 'wav' else 1.
     codec = {'wav': ['-c:a', 'pcm_f32le'], 'flac': ['-c:a', 'flac', '-sample_fmt', 's32'],
              'mp3': ['-b:a', f'{bitrate}k']}[ext]
-    for name, value in results.items():
+    items = list(results.items())
+    for position, (name, value) in enumerate(items):
         boundary()
+        timing.stage_progress(attempt, position, len(items))
         path = Path(target, f'{name}.{ext}') if name else Path(target)
         data = value if scale == 1 else value / scale
         subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'f32le', '-ar', str(rate),
                         '-ac', '2', '-i', 'pipe:0', *codec, str(path)], input=data.T.numpy().tobytes(), check=True)
+        timing.stage_progress(attempt, position + 1, len(items))
 
 
 # Schedule and FP32 overlap-add adapted from Meta's stem_fission/pipeline.py (MIT).
 # Keep upstream waveform resampling, short chunk handling, feature extraction,
 # fades, order of additions and all neural network forwards untouched.
-def refinement(network, mixture, features, passes, session, index, number):
+def refinement(network, mixture, features, passes, session, index, number, base=0.0, span=1.0):
     """Continue Meta's iterative separator (MIT) at a complete consistency update."""
     import hashlib
     import json
@@ -83,6 +87,7 @@ def refinement(network, mixture, features, passes, session, index, number):
                  zip(network.adapters, (1, *network.config.strides))]
     for step in range(first, passes):
         session.boundary()
+        timing.partial(session.attempt, index, base + span * step / max(1, passes))
         estimates = network._estimate(estimates, residuals, network.pass_embedding[step])
         estimates = estimates + (mixture - estimates.sum(1, keepdim=True)) / network.outputs
         if step + 1 < passes:
@@ -98,6 +103,7 @@ def refinement(network, mixture, features, passes, session, index, number):
                 os.fsync(stream.fileno())
             stage.replace(path)
             rq.sync_directory(session.folder)
+        timing.partial(session.attempt, index, base + span * (step + 1) / max(1, passes))
     return estimates[:, :network.config.stems]
 
 
@@ -142,10 +148,14 @@ def network_boundary(model, session, index, chunk):
                 if checksum(data) != expected or not np.isfinite(data).all():
                     raise rq.Incompatible('Corrupt intermediate network result. Restart this render.')
                 return torch.from_numpy(data).view(1, 1, 2, frames).to(mixture.device)
+            base = number / max(1, len(networks))
+            span = 1.0 / max(1, len(networks))
+            timing.partial(session.attempt, index, base)
             if iterative:
-                value = refinement(network, mixture, features, passes, session, index, number)
+                value = refinement(network, mixture, features, passes, session, index, number, base, span)
             else:
                 value = network(mixture, features, passes)
+            timing.partial(session.attempt, index, base + span)
             if number + 1 < len(networks):
                 data = value.cpu().contiguous().numpy()
                 if data.shape != (1, 1, 2, frames) or data.dtype != np.dtype('<f4') or not np.isfinite(data).all():
@@ -186,6 +196,7 @@ def checkpointed(model, config, session):
                              samples=samples, **config)
         for index in range(done, len(starts)):
             session.boundary()
+            timing.partial(session.attempt, index, 0.0)
             start = starts[index]
             end = min(start + config['length'], mixture.shape[-1])
             window = self._window(end - start, first=start == 0, last=end == mixture.shape[-1])
@@ -363,12 +374,13 @@ class FissionSeparator:
     def create_static_mix(self, parts, input_path, output_path):
         selected = [key for key, keep in parts.items() if keep]
         values, rate = self.sources(input_path, selected)
-        encode(output_path, {None: sum(values.values())}, rate, self.bitrate, self.boundary)
+        encode(output_path, {None: sum(values.values())}, rate, self.bitrate, self.boundary,
+               timing.attempt_of(self))
 
     def separate_into_parts(self, input_path, output_path):
         from api.stems import available
         values, rate = self.sources(input_path, available(self.model, self.args))
-        encode(output_path, values, rate, self.bitrate, self.boundary)
+        encode(output_path, values, rate, self.bitrate, self.boundary, timing.attempt_of(self))
 
     def sources(self, source, requested):
         import hashlib
@@ -380,8 +392,10 @@ class FissionSeparator:
 
         config = sf.plan(self.model, self.args, requested)
         session = self.session
+        attempt = timing.attempt_of(self)
         if session and session.job.specification.get('fission') != config:
             raise rq.Incompatible('Stem Fission request changed. Restore the matching worker or restart.')
+        timing.stage(attempt, 'preparing')
         wave, rate = decode(source)
         frames = wave.size(-1)
         hip = bool(self.device == 'cuda' and torch.version.hip)
@@ -418,13 +432,16 @@ class FissionSeparator:
             pins = pin(session, hits, frames)
         missing = [k for k in required if k not in hits]
         values = {k: torch.from_numpy(v) for k, v in hits.items()}
+        timing.cache(attempt, len(required), len(missing))
         if missing:
             from contextlib import nullcontext
+            timing.stage(attempt, 'loading')
             model = load(config, missing, self.device, self.performance.precision, self.boundary)
             if session:
                 checkpointed(model, dict(config, pins=pins), session)
             if rows:
                 limit_rows(model, rows)
+            timing.stage(attempt, 'inferring')
             cool = hip and os.getenv('STEM_FISSION_PACE') == '1'
             with paced() if cool else nullcontext():
                 with bounded_attention(2**24) if hip else nullcontext():

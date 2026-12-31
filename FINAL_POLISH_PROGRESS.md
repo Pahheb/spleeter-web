@@ -17,7 +17,7 @@ Updated: 2026-12-31
 - [x] Queue UI drag handle, labeled Move up/Move down, focus and announcements
 - [x] Backend/frontend tests and race verification
 - [ ] Isolated preview restart persistence verification (deferred to final isolated preview)
-- [x] Commit
+- [x] Commit `60ecb88`
 
 Validation:
 - `manage.py check` and `makemigrations --check --dry-run`: pass (only existing staticfiles/assets warning).
@@ -28,11 +28,18 @@ Validation:
 
 ## Milestone 2 — Active elapsed time and ETA
 
-- [ ] Attempt-scoped monotonic high-water timing persistence
-- [ ] Stage and progress estimator for all separator families
-- [ ] Queue, mix table and mixer ETA display without excess library refresh
-- [ ] Deterministic clock/estimator tests
-- [ ] Commit
+- [x] Attempt-scoped monotonic high-water timing persistence (`0019_render_timing`, `api/timing.py`)
+- [x] Stage and progress estimator for all separator families (DeFormer/BS exact windows, Fission windows + refinement/network milestones + partial/full cache hits, Demucs actual member/shift/segment schedule)
+- [x] Cooperative pause final interval, fixed paused time, hard-loss last-sample recovery, restart reset
+- [x] Queue, mix table and mixer ETA display via shared `RenderControls`; timing-only changes skip library refresh
+- [x] Deterministic clock/estimator tests (`api/test_timing.py`, frontend test)
+- [x] Commit
+
+Validation:
+- `manage.py check`, `makemigrations --check --dry-run`: pass.
+- `manage.py test api.test_timing api.test_render_queue api.test_queue_reorder`: 22 tests pass.
+- `python3.11 -m scripts.test_render_recovery`: pass.
+- `node test-render-queue.js` and `npm run build`: pass.
 
 ## Milestone 3 — Batch song and folder submission
 

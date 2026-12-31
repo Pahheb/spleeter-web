@@ -10,7 +10,7 @@ from pathlib import Path
 
 import requests
 
-from api import native_cache
+from api import native_cache, timing
 from api.stems import NATIVE, groups
 from api.performance import Inference, positive
 from api.util import output_format_to_ext
@@ -255,6 +255,7 @@ class DeformerSeparator:
         from deformer import load_model, Separator
         from deformer.low_memory import MAX_ELEMENTS
         import torch
+        timing.stage(timing.attempt_of(self), 'loading')
         model = load_model(checkpoint(self.args['checkpoint']), device=self.device)
         if (tuple(model.cfg.sources) != NATIVE or model.cfg.sample_rate != 44100
                 or model.cfg.segment_samples != 176400 or model.cfg.audio_channels != 2):
@@ -285,6 +286,7 @@ class DeformerSeparator:
     def infer(self, model, wave, rate, names=NATIVE):
         import torch
         from deformer.low_memory import low_memory
+        timing.stage(timing.attempt_of(self), 'inferring')
         if self.session:
             model = checkpointed_separator(model, self.session)
         sliced = self.low != '0' and not self.zfturbo
@@ -299,6 +301,8 @@ class DeformerSeparator:
     def _render(self, source, destination, parts=None):
         from deformer import write_audio
         import torch
+        attempt = timing.attempt_of(self)
+        timing.stage(attempt, 'preparing')
         wave, rate = decode(source)
         mapping = groups(self.args['mode'])
         ext = output_format_to_ext(self.bitrate)
@@ -328,12 +332,22 @@ class DeformerSeparator:
             if self.session:
                 self.session.verify()
         if cache:
-            values = native_cache.cached(key, NATIVE, wave.size(-1), lambda: self.infer(self.load(), wave, rate))
+            computed = False
+
+            def compute():
+                nonlocal computed
+                computed = True
+                return self.infer(self.load(), wave, rate)
+
+            values = native_cache.cached(key, NATIVE, wave.size(-1), compute)
             sources = {name: torch.as_tensor(value) for name, value in values.items()}
+            if not computed:
+                timing.cache(attempt, 1, 0)
         else:
             sources = self.infer(self.load(), wave, rate, selected)
         if self.session:
             self.session.boundary()
+        timing.stage(attempt, 'encoding')
         # One gain for the whole export, only when a bounded codec would clip.
         peak = 0.0
         for names in mapping.values():
@@ -345,9 +359,11 @@ class DeformerSeparator:
         scale = max(1.0, peak / 0.999999) if ext != 'wav' else 1.0
         if scale > 1:
             LOG.warning('Applying common gain %.8f to avoid clipping in %s', 1 / scale, ext)
-        for part, names in mapping.items():
+        parts_list = list(mapping.items())
+        for position, (part, names) in enumerate(parts_list):
             if self.session:
                 self.session.boundary()
+            timing.stage_progress(attempt, position, len(parts_list))
             path = Path(destination) if parts is not None else Path(destination, f'{part}.{ext}')
             out = combine(sources, names)
             if scale > 1:
@@ -360,6 +376,7 @@ class DeformerSeparator:
                 command = ['ffmpeg', '-nostdin', '-v', 'error', '-f', 'f32le', '-ar', str(rate),
                            '-ac', '2', '-i', 'pipe:0', '-b:a', f'{self.bitrate}k', str(path)]
                 subprocess.run(command, input=out.T.contiguous().numpy().tobytes(), check=True)
+            timing.stage_progress(attempt, position + 1, len(parts_list))
             del out
 
     def create_static_mix(self, parts, input_path, output_path):

@@ -85,6 +85,8 @@ def run_separation(mix, source, destination, parts=None):
                     if render:
                         from .models import RenderJob
                         from .render_queue import Interrupted
+                        from . import timing
+                        timing.touch(render.attempt)
                         state = RenderJob.objects.filter(attempt=render.attempt).values_list('status', flat=True).first()
                         if state != RenderJob.RUNNING and not (state == RenderJob.PAUSING and render.resumable):
                             raise Interrupted()
@@ -118,6 +120,9 @@ def separate(job, precision_report=None):
     from django.conf import settings
     from .tasks import get_separator
     from .devices import requested, resolve
+    from . import timing
+    attempt = job.get('attempt')
+    timing.stage(attempt, 'loading')
     choice = requested(job['separator'], settings.CPU_SEPARATION)
     device = resolve(choice)
     if device == 'cpu':
@@ -128,6 +133,7 @@ def separate(job, precision_report=None):
     policy = job_policy(job['separator'], job['args'], selection, device) if selection else None
     kwargs = {'performance': policy} if policy else {}
     model = get_separator(job['separator'], job['args'], job['bitrate'], device == 'cpu', **kwargs)
+    model._attempt = attempt
     policy = getattr(model, 'performance', None)
     quality = job.get('quality')
     if quality and job['separator'].startswith('bs_roformer'):
@@ -152,11 +158,13 @@ def separate(job, precision_report=None):
     logging.warning('Separating model=%s requested=%s backend=%s precision=%s attention=%s rotary=%s',
                     job['separator'], choice, device, policy.precision.upper() if policy else 'FP32',
                     policy.attention if policy else 'default', policy.rotary if policy else 'default')
+    timing.stage(attempt, 'preparing')
     try:
         if job['parts'] is None:
             model.separate_into_parts(job['source'], job['destination'])
         else:
             model.create_static_mix(job['parts'], job['source'], job['destination'])
+        timing.stage(attempt, 'encoding')
     except RuntimeError as exc:
         if 'out of memory' in str(exc).lower():
             raise RuntimeError(f'{device} ran out of memory. Use batch size 1, CPU accumulation '

@@ -7,6 +7,7 @@ from spleeter.separator import Separator
 from spleeter.utils import *
 from api.models import OutputFormat
 
+from api import timing
 from api.util import output_format_to_ext, is_output_format_lossy
 
 """
@@ -45,6 +46,7 @@ class SpleeterSeparator:
         :param output_path: Path to output file
         :raises e: FFMPEG error
         """
+        timing.stage(timing.attempt_of(self), 'inferring')
         waveform, _ = self.audio_adapter.load(input_path,
                                               sample_rate=self.sample_rate)
         self.check_and_remove_empty_model_dirs()
@@ -65,6 +67,7 @@ class SpleeterSeparator:
         :param input_path: Input path
         :param output_path: Output path
         """
+        timing.stage(timing.attempt_of(self), 'inferring')
         self.check_and_remove_empty_model_dirs()
         self.separator.separate_to_file(input_path,
                                         output_path,

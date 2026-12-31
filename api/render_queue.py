@@ -1,5 +1,6 @@
 """Transactional render state. Neither HTTP nor a broker message is a worker lease."""
 from . import fission as sf
+from . import timing
 import contextlib
 import hashlib
 import os
@@ -204,6 +205,8 @@ def control(job_id, action, digest=None):
             job.storage = uuid.uuid4()
             job.committed = job.total = 0
             job.execution = {}
+            job.elapsed_ms = 0
+            job.timing = {}
             job.restart_required = False
             job.status, job.reason, job.error, job.finished = Job.QUEUED, '', '', None
             job.specification.update(source=digest, profile=q.profile or worker_profile())
@@ -279,6 +282,7 @@ def claim(worker, job_id, generation, token):
         job.status, job.attempt, job.dispatch = Job.RUNNING, job.dispatch, None
         job.error = ''
         job.started = job.started or timezone.now()
+        job.timing = timing.begin(job, job.attempt)
         job.save()
         RenderQueue.objects.filter(pk=q.pk).update(revision=F('revision') + 1)
         projection(job, TaskStatus.IN_PROGRESS, celery_id=job.attempt)
@@ -286,6 +290,7 @@ def claim(worker, job_id, generation, token):
 
 
 def finish_attempt(attempt, error=None, interrupted=False):
+    timing.finish(attempt, stage_name='paused')
     with locked() as q:
         job = Job.objects.filter(attempt=attempt).first()
         if not job:
