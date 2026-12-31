@@ -6,50 +6,78 @@ Updated: 2026-12-31
 
 Implementation is on `feature/final-polish` in `.worktrees/final-polish`,
 based on validated commit `eda59ae629efd64fe41bffc8ac665cf91a3a331d`.
-No production deployment or upstream pull request has been touched.
+No production deployment or upstream pull request has been touched. The
+working tree is clean and the branch is pushed to personal fork `origin`
+(`https://github.com/Pahheb/spleeter-web.git`); no other branch was pushed.
 
-Completed commits:
+Completed feature commits:
 - `60ecb88` — Milestone 1: persistent queue reordering (rank/revision migration,
-  transactional reorder API, worker claim/reservation order, accessible UI).
-- `41159ac` — Milestone 2: active elapsed time, stage tracking and ETA.
-  Timing is attempt-scoped and guarded; see `docs/render-timing.md`.
+  transactional reorder API with stale conflict snapshot, worker claim/reservation
+  order, accessible queue UI, authored reorder race tests).
+- `41159ac` — Milestone 2: active elapsed time, stage tracking and ETA
+  (attempt-scoped monotonic high-water timing, guarded updates, estimator support
+  for DeFormer/BS-RoFormer/Fission/Demucs, shared UI ETA display); see
+  `docs/render-timing.md`.
 - `8788ccf` — Milestone 3: batch upload/folder mode, durable per-item
   idempotency (`0020_batch_submission`), atomic rollback/cleanup, shared mix
   controls, sequential submission and retry summary; see `docs/batch-upload.md`.
-- `41e13fc` — Milestone 4: automatic synchronized stem playback session
-  keyed by mix/stem URLs, range-backed streaming media with bounded buffering,
+- `41e13fc` — Milestone 4: automatic synchronized stem playback session keyed
+  by mix/stem URLs, range-backed streaming media with bounded buffering,
   seek/buffering group handling, disposal and 12-stem impulse alignment tests;
   removed the manual Load all stems UI; see `docs/automatic-stem-playback.md`.
-- Milestone 5 (current commit): local folder eligibility endpoint, opt-in
+- `4c39600` — Milestone 5: local folder eligibility endpoint, opt-in
   authenticated loopback helper with strict origin/path/symlink checks, compact
   folder action with Copy Folder Path fallback and stub-opener/security tests;
   see `docs/local-folder.md`.
+- `d530a63` — Follow-up: treat a foreground desktop opener such as Dolphin as
+  launched after the short probe interval, add regression coverage and document
+  the behavior.
+- Final documentation commit — this plan/progress/handoff update.
 
-## How to continue
+## Validation completed
 
-1. Read `FINAL_POLISH_PLAN.md` and `FINAL_POLISH_PROGRESS.md`.
-2. Continue with milestone 6 in the plan: fresh isolated preview, full regression
-   suite, verify the real local folder helper flow with a stub opener and a
-   disposable result, update handoff and push only `feature/final-polish` to
-   `origin`.
-3. Preserve manual queue activation after recovery, pause reasons, existing
-   separator/cache/checkpoint behavior and all unrelated code.
-4. Finish with the fresh isolated preview, full regression suite and push only
-   `feature/final-polish` to `origin`.
+- Backend: `manage.py check` pass (expected existing staticfiles warning for
+  missing `/webapp/frontend/assets`); `makemigrations --check --dry-run` no
+  changes; `manage.py test api -v 1` = 124 tests pass, 38 skipped.
+- Backend scripts: `scripts.test_folder_helper` + `scripts.test_quality_campaign`
+  = 12 tests pass; `scripts.test_render_recovery` pass;
+  `scripts.test_queue_reorder_races` pass with separate SQLite connections.
+- Frontend: `node test-render-queue.js`, `node test-batch-upload.js`,
+  `node test-playback.js`, `node test-folder-action.js` and `npm run build` pass
+  in `spleeter-local/frontend:quality-v2` with `--entrypoint sh`.
+- Isolated preview: project `spleeter-final-polish`, tag `final-polish-4c39600`,
+  dedicated storage under `.worktrees/perfdata/final-polish/`, loopback ports
+  `127.0.0.1:18582/18583`, helper port `18766`, DeFormer `s` model copied.
+  Verified:
+  - completed DeFormer dynamic result `2ac8de52-f080-4b04-98af-c3068e88d24c`
+    and static result `319553e2-dd4f-48a1-b39d-c963d1e88472` (111.5s timing
+    complete);
+  - queue pause/reorder/stale `409`/API+worker restart/order preservation/manual
+    resume and no automatic activation;
+  - batch idempotency replay, unpublished eligibility `409`, completed local host
+    path mapping;
+  - helper exact single-absolute-argv stub opening, unauthorized origin/token,
+    malformed id, traversal/symlink tests, CORS preflight `204`, and actual
+    `xdg-open` launch of a disposable result in Arch KDE Dolphin;
+  - nginx media `Range` returned `206 Partial Content`; built assets contain
+    automatic playback/loading and folder action UI strings.
+
+## Known limitations / blockers
+
+- None blocking.
+- Preview was CPU only; optional hardware-acceleration validation was not run.
+- Full manual browser GUI interaction was not automated; deterministic frontend
+  tests, production build, and preview HTTP/media/helper integration checks
+  cover the behavior.
+- Preview containers remain running for inspection at loopback ports
+  `18582/18583` with helper data under the dedicated preview root. Stop only
+  the `spleeter-final-polish` Compose project when no longer needed.
 
 ## Validation environment
 
 - Backend image: `spleeter-local/backend:quality-v2` with the worktree mounted
-  at `/webapp`; run `manage.py` commands via `docker run --rm --entrypoint
-  python3.11`.
-- Frontend image: `spleeter-local/frontend:quality-v2` with `--entrypoint sh`
-  mounting `frontend/src`, `frontend/test-render-queue.js`,
-  `frontend/test-batch-upload.js`, `frontend/test-playback.js` and
-  `frontend/test-folder-action.js`; run all `node test-*.js` then `npm run
-  build`. Use `--entrypoint sh` so the image's
-  default build entrypoint does not hide the test exit status.
-
-## Known limitations / blockers
-
-- None blocking. Optional hardware acceleration tests remain planned for the
-  final isolated preview record.
+  at `/webapp`; run `manage.py`/scripts via `docker run --rm --entrypoint
+  python3.11 -v "$PWD:/webapp" -w /webapp`.
+- Frontend image: `spleeter-local/frontend:quality-v2`; use `--entrypoint sh`
+  and mount current `frontend/src` plus the four `frontend/test-*.js` files into
+  `/webapp/frontend`, run all Node tests then `npm run build`.
