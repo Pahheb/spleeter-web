@@ -179,9 +179,8 @@ Validation:
   automated. Deterministic playback tests cover delayed startup, CORS mode
   ordering, buffering, seek/end behavior and alignment; see
   `docs/automatic-stem-playback.md` for the validation boundary.
-- A separate headless Chromium async-page probe was permission-denied and not
-  retried. The folder-helper suite's 11 tests passed in an earlier run; a later
-  redundant Docker rerun was denied and was not retried.
+- The sandboxed headless Chromium async-page probe completed successfully.
+  The folder-helper suite's 11 tests passed on rerun.
 - [x] Full Django API suite: 135 tests pass, 40 skipped. The queue rank
   migration test now seeds the pre-migration queue row itself, avoiding
   dependence on prior `TransactionTestCase` data-migration state.
