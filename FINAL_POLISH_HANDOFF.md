@@ -14,6 +14,12 @@ Delivery ref is `origin/feature/final-polish-rebuild`. The branch includes these
 
 The tip records this handoff and stores checkpoint progress and elapsed time in the same row update. Keep database and application versions together during an upgrade. Migrations 0018–0020 add queue ranks, timing, and batch receipts. The baseline queue, checkpoint, and cache formats remain compatible.
 
+## Thread B base
+
+Start Thread B from `origin/integration/deformer-rocm` at `fd54a9734c0fbf7df144857c4985dd6e93055ac5`, the validated Thread A implementation. Integration advanced by fast-forward and contains all prior feature branch tips. This handoff is a documentation update on the rebuild branch.
+
+The superseded implementation is archived on the fork as `archive/final-polish-superseded` at `c513f99457e99f0dfcabed55e9f4518aedac1db0`. The superseded branch refs were removed. Both Compose worktrees remain at their original commits in detached HEAD state. The production integration checkout remains at `7dd41d6` with its local Nginx template changes and media. The superseded preview checkout and its separate data and volumes remain available.
+
 ## Validation and limits
 
 The final backend pass ran 112 tests with three optional skips. Django checks, migration consistency, crash and queue-race checks, baseline-generated artifact upgrade, quality-campaign tests, frontend regressions, TypeScript, and the production build passed. Chromium verified partial batch submission, queue ordering, 12-stem playback and seeking, and the paired folder action in Dolphin. The isolated preview and bridge were stopped after testing.
