@@ -152,9 +152,18 @@ const submit = async item => {
   });
   retrying.state = {
     ...retrying.state,
-    items: [{ ...makeItem('retry', 'retry-key', 'error'), request: bound.request }],
+    items: [
+      { ...makeItem('success', 'success-key', 'success'), request: bound.request },
+      { ...makeItem('retry', 'retry-key', 'error'), request: bound.request },
+    ],
   };
-  assert.match(renderToStaticMarkup(retrying.render()), /Retried files reuse their original settings/);
+  assert.match(renderToStaticMarkup(retrying.render()), /Failed files reuse their original settings/);
+  assert.match(renderToStaticMarkup(retrying.render()), /Remove failed file/);
+  retrying.setState = patch => {
+    retrying.state = typeof patch === 'function' ? patch(retrying.state) : { ...retrying.state, ...patch };
+  };
+  retrying.removeItem('retry');
+  assert.deepStrictEqual(retrying.state.items.map(item => item.id), ['success']);
   console.log('Batch selection, ordering, shared controls, idempotent retry and upload markup checks passed');
 })().catch(error => {
   console.error(error);

@@ -117,6 +117,16 @@ class BatchUpload extends React.Component<Props, State> {
     this.setState({ items: [], skipped: { total: 0, counts: {} }, errors: [] });
   };
 
+  removeItem = (id: string): void => {
+    if (this.state.isSubmitting) {
+      return;
+    }
+    this.setState(state => ({
+      items: state.items.filter(item => item.id !== id),
+      errors: [],
+    }));
+  };
+
   handleKindChange = (kind: BatchKind): void => {
     this.setState({ kind, errors: [] });
   };
@@ -306,7 +316,8 @@ class BatchUpload extends React.Component<Props, State> {
           )}
           {items.some(item => item.state === 'error' && item.request) && (
             <small className="d-block mb-2">
-              Retried files reuse their original settings. Remove and re-add a file to submit it with different settings.
+              Failed files reuse their original settings while retrying. Use Remove failed file, change the settings,
+              then re-add the file. Successful rows remain in the list.
             </small>
           )}
           <div className="batch-dropzone" onDrop={this.onDrop} onDragOver={this.onDragOver}>
@@ -364,7 +375,20 @@ class BatchUpload extends React.Component<Props, State> {
                         </small>
                       )}
                     </div>
-                    <div className="flex-shrink-0">{this.renderStatus(item)}</div>
+                    <div className="flex-shrink-0 d-flex align-items-center">
+                      {item.state === 'error' && (
+                        <Button
+                          size="sm"
+                          variant="outline-danger"
+                          className="mr-2"
+                          disabled={isSubmitting}
+                          aria-label={`Remove failed file ${item.name}`}
+                          onClick={() => this.removeItem(item.id)}>
+                          Remove failed file
+                        </Button>
+                      )}
+                      {this.renderStatus(item)}
+                    </div>
                   </li>
                 ))}
               </ul>
