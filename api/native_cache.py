@@ -12,9 +12,39 @@ LOG = logging.getLogger(__name__)
 ENTRY = re.compile(r'[a-f0-9]{64}-[a-f0-9]{64}\.f32')
 
 
+# Milestone 2 added timing probes to these adapters without changing their
+# generated audio, geometry or weights. Treat only those exact adapter file
+# hashes as their validated base revision (eda59ae) so existing checkpoints and
+# native cache entries remain usable after upgrade. Any other adapter change,
+# weight, configuration or geometry still produces a different identity.
+TIMING_ONLY_ADAPTER_DIGESTS = {
+    # api/separators/deformer_separator.py
+    'b13a346e789f4a6e9419b4989c2ad9f47b5664c2f80c533a1b17e21fc2eb3c0a':
+        'db7255a138469bd44a3579324e59f10908b47ed48f8771ca9733e3adbd1c83ea',
+    # api/separators/bs_roformer_separator.py
+    '49c29a40782489ca823816aacf988c30b8408bd4e0b0c360c5dfb06c40f9c23e':
+        '8955ff96c58b22b4b69c92aad07f27a2c2e0bb261ff972b44381b51439d6aec4',
+    # api/separators/demucs_schedule.py
+    '198b763d141aaf81f1cb0036e20f35a2ffc3c0d2a5f012142c32cb19d1c7126b':
+        'da8445fad5f8491ca303e29e62ee38af5985c92e29a3263315298f38a16305e1',
+    # api/separators/demucs_separator.py
+    '4920b4553f944b6370c70324f55cbab152be7a8ccc94bd61ee59e94377f8c23a':
+        '77f5345e18b34dc2740e28f7ad061946209fb936f255f837444b102c2cf77651',
+    # api/separators/stem_fission_separator.py
+    'c899c0553f283ee18a174ead4b0d53d49bd7d5c23866b119a6bdc7d7582fe553':
+        '1948a5b262ef5a328cefd8eed0af54a61a1408322ff20ea4efc43c350354d7e2',
+}
+
+
 def digest(path):
     with open(path, 'rb') as handle:
         return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+
+def canonical_file_digest(path):
+    """Return the compatibility-normalized digest for one identity input file."""
+    value = digest(path)
+    return TIMING_ONLY_ADAPTER_DIGESTS.get(value, value)
 
 
 def enabled(policy):
@@ -46,7 +76,7 @@ def identity(source, wave, device, model, options, files, *, geometry=None, evid
                 dependencies={name: version(name) for name in (
                     ('demucs', 'torchaudio') if model in ('htdemucs', 'htdemucs_ft') else
                     ('torchaudio',) if model == 'deformer' or model.startswith('stem_fission_') else ('rotary-embedding-torch', 'einops'))},
-                files=[digest(path) for path in files],
+                files=[canonical_file_digest(path) for path in files],
                 policy=digest(Path(__file__).with_name('performance.py')),
                 torch=torch.__version__, threads=torch.get_num_threads(),
                 device=device, gpu=gpu.name if gpu else None,

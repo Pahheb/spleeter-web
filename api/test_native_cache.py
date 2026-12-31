@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from .native_cache import NativeCache, cached, enabled, identity
+from .native_cache import (NativeCache, TIMING_ONLY_ADAPTER_DIGESTS, cached,
+                           canonical_file_digest, digest, enabled, identity)
 from .performance import Inference
 
 
@@ -71,6 +72,55 @@ class CacheTests(TestCase):
         self.get('c')
         self.get('c')
         self.assertEqual(self.compute.call_count, 4)
+
+    def test_exact_timing_only_adapter_revisions_normalize_to_base(self):
+        from pathlib import Path
+        root = Path(__file__).parent / 'separators'
+        expected = {
+            'deformer_separator.py':
+                'db7255a138469bd44a3579324e59f10908b47ed48f8771ca9733e3adbd1c83ea',
+            'bs_roformer_separator.py':
+                '8955ff96c58b22b4b69c92aad07f27a2c2e0bb261ff972b44381b51439d6aec4',
+            'demucs_schedule.py':
+                'da8445fad5f8491ca303e29e62ee38af5985c92e29a3263315298f38a16305e1',
+            'demucs_separator.py':
+                '77f5345e18b34dc2740e28f7ad061946209fb936f255f837444b102c2cf77651',
+            'stem_fission_separator.py':
+                '1948a5b262ef5a328cefd8eed0af54a61a1408322ff20ea4efc43c350354d7e2',
+        }
+        self.assertEqual(len(TIMING_ONLY_ADAPTER_DIGESTS), len(expected))
+        for name, base_digest in expected.items():
+            self.assertEqual(canonical_file_digest(root / name), base_digest)
+        other = self.cache.root / 'weights'
+        other.write_bytes(b'unrelated')
+        # A different file's content is never rewritten to an adapter revision.
+        self.assertEqual(canonical_file_digest(other), __import__('hashlib').sha256(b'unrelated').hexdigest())
+
+    @skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires worker libraries')
+    def test_timing_only_adapter_upgrade_preserves_native_cache_key(self):
+        from pathlib import Path
+        source = self.cache.root / 'input'
+        source.write_bytes(b'input')
+        weights = self.cache.root / 'weights'
+        weights.write_bytes(b'weights')
+        adapter = Path(__file__).parent / 'separators' / 'deformer_separator.py'
+        samples = self.outputs['a']
+        options = dict(policy=vars(Inference()), overlap=.5)
+        base_hash = TIMING_ONLY_ADAPTER_DIGESTS[digest(adapter)]
+        with patch('api.native_cache.digest', autospec=True, side_effect=lambda path: (
+                base_hash if Path(path) == adapter else __import__('hashlib').sha256(Path(path).read_bytes()).hexdigest())):
+            base_key = identity(source, samples, 'cpu', 'deformer', options, [adapter, weights])
+        current_key = identity(source, samples, 'cpu', 'deformer', options, [adapter, weights])
+        self.assertEqual(current_key, base_key)
+        # The base-generated cache entry is hit by the upgraded worker.
+        self.cache._write(base_key, self.names, 30, 480, self.outputs)
+        with patch.dict(os.environ, {'NATIVE_CACHE_DIR': str(self.cache.root.parent)}):
+            result = cached(current_key, self.names, 30, self.compute)
+        self.compute.assert_not_called()
+        np.testing.assert_array_equal(result['a'], self.outputs['a'])
+        # Changed weights still change the key.
+        weights.write_bytes(b'changed weights')
+        self.assertNotEqual(identity(source, samples, 'cpu', 'deformer', options, [adapter, weights]), current_key)
 
     @skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires worker libraries')
     def test_identity(self):
