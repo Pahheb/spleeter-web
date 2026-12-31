@@ -6,6 +6,7 @@ export interface RenderJob {
   kind: 'static' | 'dynamic';
   separator: string;
   sequence: number;
+  rank?: number;
   status: 'Queued' | 'In Progress' | 'Pausing' | 'Paused' | 'Completed' | 'Failed' | 'Cancelled';
   reason: string;
   resumable: boolean;
@@ -18,6 +19,7 @@ export interface RenderJob {
 }
 export interface QueueState {
   generation: string;
+  revision: number;
   recovered: boolean;
   paused: boolean;
   online: boolean;

@@ -11,7 +11,9 @@ require.extensions['.tsx'] = (module, filename) => {
   module._compile(outputText, filename);
 };
 require.extensions['.ts'] = require.extensions['.tsx'];
-const { default: Queue, describe, RenderControls, sendAction } = require('./src/components/RenderQueue');
+const {
+  default: Queue, describe, RenderControls, sendAction, sendReorder, isReorderable, ReorderConflict,
+} = require('./src/components/RenderQueue');
 const job = { sequence: 3, status: 'Paused', reason: 'manual', total: 4, progress: 25, actions: ['resume', 'cancel'] };
 assert.strictEqual(describe(job), 'Paused by you · 25%');
 assert.match(describe({ ...job, reason: 'interrupted' }), /interruption/);
@@ -38,8 +40,63 @@ global.fetch = async (path, options) => {
   assert.deepStrictEqual(JSON.parse(options.body), { generation: 'current' });
   return { ok: false, json: async () => ({ error: 'Queue changed' }) };
 };
-assert.rejects(sendAction('/api/render-queue/resume/', 'current'), /Queue changed/).then(() => {
-  console.log('Render queue controls, recovery and stale activation checks passed');
+const queued = {
+  ...job, id: 'q1', sequence: 1, status: 'Queued', source: 's', separator: 'deformer',
+  kind: 'dynamic', actions: ['pause', 'cancel'], total: 0, progress: 0,
+};
+const running = { ...queued, id: 'r1', sequence: 2, status: 'In Progress' };
+const reorderQueue = new Queue({ songs: [{ id: 's', title: 'Song' }], refresh() {} });
+assert.strictEqual(isReorderable(queued), true);
+assert.strictEqual(isReorderable(running), false);
+const queuedMarkup = renderToStaticMarkup(reorderQueue.row(queued, [queued, running], 0));
+assert.match(queuedMarkup, /Move up/);
+assert.match(queuedMarkup, /Move down/);
+assert.match(queuedMarkup, /Drag to reorder/);
+assert.match(queuedMarkup, /data-reorder-action="handle"/);
+const runningMarkup = renderToStaticMarkup(reorderQueue.row(running, [queued, running], -1));
+assert.doesNotMatch(runningMarkup, /Move up|Move down|Drag to reorder/);
+
+(async () => {
+  await assert.rejects(sendAction('/api/render-queue/resume/', 'current'), /Queue changed/);
+  const first = { ...queued, id: 'a', sequence: 1 };
+  const second = { ...queued, id: 'b', sequence: 2 };
+  const snapshot = {
+    generation: 'g', revision: 8, recovered: false, paused: false, online: true,
+    jobs: [second, first], history: [],
+  };
+  const reorder = new Queue({ songs: [{ id: 's', title: 'Song' }], refresh() {} });
+  reorder.state = {
+    queue: { ...snapshot, revision: 7, jobs: [first, second] }, busy: false, error: '', announcement: '',
+  };
+  reorder.setState = (change, callback) => {
+    Object.assign(reorder.state, typeof change === 'function' ? change(reorder.state) : change);
+    if (callback) callback();
+  };
+  global.fetch = async (path, options) => {
+    assert.strictEqual(path, '/api/render-queue/reorder/');
+    assert.strictEqual(options.method, 'POST');
+    assert.deepStrictEqual(JSON.parse(options.body), { revision: 7, jobs: ['b', 'a'] });
+    return { ok: true, json: async () => snapshot };
+  };
+  await reorder.reorder('a', 1, 'down');
+  assert.deepStrictEqual(reorder.state.queue.jobs.map(item => item.id), ['b', 'a']);
+  assert.strictEqual(reorder.state.queue.revision, 8);
+  assert.match(reorder.state.announcement, /position 2 of 2/);
+  assert.strictEqual(reorder.state.busy, false);
+  global.fetch = async () => ({
+    ok: false,
+    json: async () => ({ error: 'Queue changed. Refresh before reordering.', ...snapshot, revision: 9 }),
+  });
+  await assert.rejects(sendReorder(7, ['b', 'a']), error => {
+    assert.ok(error instanceof ReorderConflict);
+    assert.strictEqual(error.snapshot.revision, 9);
+    assert.strictEqual(error.message, 'Queue changed. Refresh before reordering.');
+    return true;
+  });
+  console.log('Render queue controls, reorder, recovery and stale activation checks passed');
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
 });
 
 const Fission = require('./src/components/SongTable/Form/FissionForm').default;

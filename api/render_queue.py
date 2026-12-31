@@ -10,7 +10,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Max
 from django.utils import timezone
 
 from .models import DynamicMix, RenderJob as Job, RenderQueue, TaskStatus
@@ -102,7 +102,9 @@ def enqueue(mix, q, digest):
                                       else mix.inference_precision)
     from .inference_quality import freeze
     freeze(spec)
-    return Job.objects.create(source=mix.source_track, specification=spec, **{kind: mix})
+    rank = (Job.objects.aggregate(Max('rank'))['rank__max'] or 0) + 1
+    RenderQueue.objects.filter(pk=q.pk).update(revision=F('revision') + 1)
+    return Job.objects.create(rank=rank, source=mix.source_track, specification=spec, **{kind: mix})
 
 
 def projection(job, status, **updates):
@@ -114,6 +116,7 @@ def projection(job, status, **updates):
 def suspend(q, reason):
     q.paused = True
     q.generation = uuid.uuid4()
+    q.revision += 1
     q.suspended |= reason == 'queue'
     q.recovered |= reason == 'interrupted' and Job.objects.filter(status__in=Job.UNFINISHED).exists()
     q.save()
@@ -139,6 +142,7 @@ def recover(worker, profile, *, validating=False):
                 projection(job, TaskStatus.QUEUED)
             job.save()
         q.paused = bool(q.recovered or q.suspended)
+        q.revision += 1
         q.save()
 
 
@@ -160,6 +164,7 @@ def global_action(action, generation):
             raise Conflict('Waiting for active renders to pause.')
         q.paused = q.recovered = q.suspended = False
         q.generation = uuid.uuid4()
+        q.revision += 1
         q.save()
         Job.objects.filter(status=Job.PAUSED, reason__in=('queue', 'interrupted'),
                            restart_required=False).update(status=Job.QUEUED, reason='', updated=timezone.now())
@@ -177,6 +182,7 @@ def cancel(job):
     if mix:
         mix.delete()
     job.batches.all().delete()
+    RenderQueue.objects.filter(pk=1).update(revision=F('revision') + 1)
     transaction.on_commit(lambda: discard(job.storage))
 
 
@@ -213,6 +219,35 @@ def control(job_id, action, digest=None):
         else:
             raise Conflict('Action unavailable for this render.')
         job.save()
+        RenderQueue.objects.filter(pk=q.pk).update(revision=F('revision') + 1)
+
+
+def reorder(job_ids, revision):
+    """Apply an order for every reorderable job using the snapshot revision."""
+    with locked() as q:
+        if str(q.revision) != str(revision):
+            raise Conflict('Queue changed. Refresh before reordering.')
+        if not isinstance(job_ids, list):
+            raise Conflict('Queue order is invalid.')
+        try:
+            ordered_ids = [uuid.UUID(str(value)) for value in job_ids]
+        except (TypeError, ValueError, AttributeError):
+            raise Conflict('Queue order is invalid.')
+        if len(set(ordered_ids)) != len(ordered_ids):
+            raise Conflict('Queue order is invalid.')
+        eligible = list(Job.objects.filter(status__in=(Job.QUEUED, Job.PAUSED)).order_by('rank', 'sequence'))
+        if set(ordered_ids) != {job.id for job in eligible}:
+            raise Conflict('Queue changed. Refresh before reordering.')
+        by_id = {job.id: job for job in eligible}
+        ranks = sorted(job.rank for job in eligible)
+        for job_id, rank in zip(ordered_ids, ranks):
+            job = by_id[job_id]
+            job.rank = rank
+            if job.status == Job.QUEUED:
+                job.dispatch = None
+            job.save(update_fields=['rank', 'dispatch'])
+        q.revision += 1
+        q.save(update_fields=['revision', 'updated'])
 
 
 def reserve(worker, capacity):
@@ -220,7 +255,7 @@ def reserve(worker, capacity):
     with locked() as q:
         if not q.heartbeat or q.paused or worker != q.worker or Job.objects.filter(attempt__isnull=False).count() >= capacity:
             return
-        job = Job.objects.filter(status=Job.QUEUED).first()
+        job = Job.objects.filter(status=Job.QUEUED).order_by('rank', 'sequence').first()
         if job is None:
             return
         if job.dispatch and job.dispatched > timezone.now() - timedelta(seconds=10):
@@ -238,13 +273,14 @@ def claim(worker, job_id, generation, token):
         # A previously paused earlier job can become eligible between reservation and delivery.
         if Job.objects.exclude(attempt=None).count() >= q.profile.get('capacity', 1):
             return
-        job = Job.objects.filter(status=Job.QUEUED).first()
+        job = Job.objects.filter(status=Job.QUEUED).order_by('rank', 'sequence').first()
         if not job or str(job.id) != job_id or not job.dispatch or str(job.dispatch) != token:
             return
         job.status, job.attempt, job.dispatch = Job.RUNNING, job.dispatch, None
         job.error = ''
         job.started = job.started or timezone.now()
         job.save()
+        RenderQueue.objects.filter(pk=q.pk).update(revision=F('revision') + 1)
         projection(job, TaskStatus.IN_PROGRESS, celery_id=job.attempt)
         return job
 
@@ -271,3 +307,4 @@ def finish_attempt(attempt, error=None, interrupted=False):
             job.error = str(error or 'Inference process failed')[:600]
             projection(job, TaskStatus.ERROR, date_finished=job.finished, error=job.error)
         job.save()
+        RenderQueue.objects.filter(pk=q.pk).update(revision=F('revision') + 1)

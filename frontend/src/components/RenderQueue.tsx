@@ -34,6 +34,35 @@ export async function sendAction(path: string, generation?: string): Promise<Que
   return result;
 }
 
+export class ReorderConflict extends Error {
+  snapshot: QueueState;
+
+  constructor(message: string, snapshot: QueueState) {
+    super(message);
+    this.snapshot = snapshot;
+  }
+}
+
+export async function sendReorder(revision: number, jobs: string[]): Promise<QueueState> {
+  const response = await fetch(RENDER_QUEUE + 'reorder/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision, jobs }),
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    if (Array.isArray(result.jobs)) {
+      throw new ReorderConflict(result.error || 'Queue changed.', result);
+    }
+    throw new Error(result.error || 'Unable to reorder queue.');
+  }
+  return result;
+}
+
+export function isReorderable(job: RenderJob): boolean {
+  return job.status === 'Queued' || job.status === 'Paused';
+}
+
 export function describe(job: RenderJob): string {
   const reason = reasons[job.reason];
   const progress = job.total && job.status !== 'Completed' ? ' · ' + job.progress + '%' : '';
@@ -121,12 +150,14 @@ interface State {
   queue?: QueueState;
   busy: boolean;
   error: string;
+  announcement: string;
 }
 
 export default class RenderQueue extends React.Component<Props, State> {
-  state: State = { busy: false, error: '' };
+  state: State = { busy: false, error: '', announcement: '' };
   timer?: number;
   serial = 0;
+  dragging?: string;
 
   componentDidMount(): void {
     window.addEventListener(changed, this.reload);
@@ -182,17 +213,146 @@ export default class RenderQueue extends React.Component<Props, State> {
     }
   };
 
-  row = (job: RenderJob): JSX.Element => {
+  label = (job: RenderJob): string => {
     const song = this.props.songs?.find(item => item.id === job.source);
+    return '#' + job.sequence + (song?.title ? ' ' + song.title : '');
+  };
+
+  restoreFocus = (jobId: string, action: string): void => {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const selector = (name: string) =>
+      `[data-reorder-job="${jobId}"][data-reorder-action="${name}"]`;
+    const button = document.querySelector(selector(action)) as HTMLButtonElement | null;
+    const target = (button && !button.disabled ? button :
+      document.querySelector(selector('handle'))) as HTMLElement | null;
+    if (target) {
+      target.focus();
+    }
+  };
+
+  reorder = async (jobId: string, targetIndex: number, action: string): Promise<void> => {
+    const queue = this.state.queue;
+    if (!queue) {
+      return;
+    }
+    const eligible = queue.jobs.filter(isReorderable);
+    const from = eligible.findIndex(job => job.id === jobId);
+    if (from < 0 || targetIndex < 0 || targetIndex >= eligible.length || targetIndex === from) {
+      return;
+    }
+    const ordered = eligible.slice();
+    const [moved] = ordered.splice(from, 1);
+    ordered.splice(targetIndex, 0, moved);
+    const position = ordered.findIndex(job => job.id === jobId) + 1;
+    this.setState({ busy: true, error: '' });
+    try {
+      const fresh = await sendReorder(queue.revision, ordered.map(job => job.id));
+      this.setState({
+        queue: fresh,
+        busy: false,
+        announcement: `Moved ${this.label(moved)} to position ${position} of ${ordered.length}.`,
+      }, () => this.restoreFocus(jobId, action));
+    } catch (error) {
+      if (error instanceof ReorderConflict) {
+        this.setState({ queue: error.snapshot, busy: false, error: error.message });
+      } else {
+        this.setState({ busy: false, error: String(error) });
+      }
+    }
+  };
+
+  drop = (target: RenderJob): void => {
+    const queue = this.state.queue;
+    const dragged = this.dragging;
+    this.dragging = undefined;
+    if (!queue || !dragged || dragged === target.id) {
+      return;
+    }
+    const eligible = queue.jobs.filter(isReorderable);
+    const from = eligible.findIndex(job => job.id === dragged);
+    const over = eligible.findIndex(job => job.id === target.id);
+    if (from < 0 || over < 0) {
+      return;
+    }
+    const ordered = eligible.filter(job => job.id !== dragged);
+    const insert = ordered.findIndex(job => job.id === target.id) + (from < over ? 1 : 0);
+    ordered.splice(insert, 0, eligible[from]);
+    this.reorder(dragged, ordered.findIndex(job => job.id === dragged), 'handle');
+  };
+
+  row = (job: RenderJob, reorderable: RenderJob[], index = -1): JSX.Element => {
+    const song = this.props.songs?.find(item => item.id === job.source);
+    const canReorder = index >= 0 && isReorderable(job);
     return (
-      <div key={job.id} className="border-top py-2 d-flex flex-wrap justify-content-between align-items-center">
-        <span>
+      <div
+        key={job.id}
+        className="border-top py-2 d-flex flex-wrap justify-content-between align-items-center"
+        onDragOver={event => {
+          if (canReorder && this.dragging && this.dragging !== job.id) {
+            event.preventDefault();
+          }
+        }}
+        onDrop={event => {
+          if (canReorder && this.dragging) {
+            event.preventDefault();
+            this.drop(job);
+          }
+        }}>
+        <span className="d-flex align-items-center">
+          {canReorder && (
+            <span
+              className="mr-2 text-muted"
+              role="img"
+              aria-label={'Drag to reorder ' + this.label(job)}
+              data-reorder-job={job.id}
+              data-reorder-action="handle"
+              draggable
+              style={{ cursor: 'grab' }}
+              onDragStart={event => {
+                this.dragging = job.id;
+                event.dataTransfer.setData('text/plain', job.id);
+                event.dataTransfer.effectAllowed = 'move';
+              }}
+              onDragEnd={() => { this.dragging = undefined; }}>
+              ⋮⋮
+            </span>
+          )}
           #{job.sequence} {song?.title}{' '}
           <small>
             {separatorLabelMap[job.separator as Separator] || job.separator} · {job.kind}
           </small>
         </span>
-        <RenderControls job={job} />
+        <span className="d-flex flex-wrap align-items-center">
+          {canReorder && (
+            <span className="d-flex align-items-center mr-1">
+              <Button
+                size="sm"
+                variant="outline-secondary"
+                className="mr-1 py-0"
+                data-reorder-job={job.id}
+                data-reorder-action="up"
+                disabled={this.state.busy || index === 0}
+                aria-label={'Move up ' + this.label(job)}
+                onClick={() => this.reorder(job.id, index - 1, 'up')}>
+                Move up
+              </Button>
+              <Button
+                size="sm"
+                variant="outline-secondary"
+                className="py-0"
+                data-reorder-job={job.id}
+                data-reorder-action="down"
+                disabled={this.state.busy || index === reorderable.length - 1}
+                aria-label={'Move down ' + this.label(job)}
+                onClick={() => this.reorder(job.id, index + 1, 'down')}>
+                Move down
+              </Button>
+            </span>
+          )}
+          <RenderControls job={job} />
+        </span>
       </div>
     );
   };
@@ -203,6 +363,7 @@ export default class RenderQueue extends React.Component<Props, State> {
       return error ? <Alert variant="warning">{error}</Alert> : null;
     }
     const pending = queue.paused && queue.jobs.some(job => job.status === 'Pausing');
+    const reorderable = queue.jobs.filter(isReorderable);
     return (
       <section className="my-3" aria-label="Render queue">
         <div className="d-flex align-items-center flex-wrap">
@@ -225,12 +386,13 @@ export default class RenderQueue extends React.Component<Props, State> {
           </Alert>
         )}
         {!queue.online && <small className="d-block">Waiting for the render worker.</small>}
-        {error && <small role="alert">{error}</small>}
+        {error && <small role="alert" className="d-block">{error}</small>}
+        <div className="sr-only" role="status" aria-live="polite">{this.state.announcement}</div>
         {this.props.songs && (queue.jobs.length > 0 || queue.history.length > 0) && (
           <details className="mt-1">
             <summary>Queue and recent renders</summary>
-            {queue.jobs.map(this.row)}
-            {queue.history.map(this.row)}
+            {queue.jobs.map(job => this.row(job, reorderable, reorderable.findIndex(item => item.id === job.id)))}
+            {queue.history.map(job => this.row(job))}
           </details>
         )}
       </section>

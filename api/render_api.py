@@ -23,7 +23,7 @@ def summary(job):
         actions.append('restart')
     spec = job.specification
     progress = 100 if job.status == Job.DONE else min(99, 100 * job.committed // max(1, job.total))
-    return dict(id=job.id, sequence=job.sequence, mix=spec['mix'], kind=spec['kind'],
+    return dict(id=job.id, sequence=job.sequence, rank=job.rank, mix=spec['mix'], kind=spec['kind'],
                 separator=spec['separator'], source=job.source_id, status=job.status,
                 reason=job.reason, error=job.error, restart_required=job.restart_required,
                 resumable=job.resumable, progress=progress, committed=job.committed, total=job.total,
@@ -31,13 +31,16 @@ def summary(job):
 
 
 @transaction.atomic
-def snapshot():
+def snapshot(error=None):
     q = RenderQueue.objects.get(pk=1)
     jobs = Job.objects.filter(status__in=Job.UNFINISHED)
     history = Job.objects.exclude(status__in=Job.UNFINISHED).order_by('-finished')[:30]
-    return JsonResponse(dict(paused=q.paused, recovered=q.recovered, generation=q.generation,
-                             online=bool(q.heartbeat and q.heartbeat > timezone.now() - timedelta(seconds=20)),
-                             jobs=[summary(j) for j in jobs], history=[summary(j) for j in history]))
+    data = dict(paused=q.paused, recovered=q.recovered, generation=q.generation, revision=q.revision,
+                online=bool(q.heartbeat and q.heartbeat > timezone.now() - timedelta(seconds=20)),
+                jobs=[summary(j) for j in jobs], history=[summary(j) for j in history])
+    if error is not None:
+        data['error'] = error
+    return JsonResponse(data, status=409 if error is not None else 200)
 
 
 class QueueView(APIView):
@@ -53,10 +56,12 @@ class QueueView(APIView):
                     spec = job.specification
                     digest = rq.fingerprint(sf.source_file(job.source, spec['separator'], spec['args']))
                 rq.control(id, action, digest)
+            elif action == 'reorder':
+                rq.reorder(request.data.get('jobs'), request.data.get('revision'))
             else:
                 rq.global_action(action, request.data.get('generation'))
         except Job.DoesNotExist:
             return JsonResponse({'error': 'Render no longer exists.'}, status=404)
         except (rq.Conflict, OSError, ValueError) as exc:
-            return JsonResponse({'error': str(exc)}, status=409)
+            return snapshot(str(exc))
         return snapshot()

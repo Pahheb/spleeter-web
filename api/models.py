@@ -664,6 +664,7 @@ class RenderQueue(models.Model):
     recovered = models.BooleanField(default=False)
     suspended = models.BooleanField(default=False)
     generation = models.UUIDField(default=uuid.uuid4)
+    revision = models.PositiveBigIntegerField(default=0)
     worker = models.UUIDField(null=True)
     profile = models.JSONField(default=dict)
     heartbeat = models.DateTimeField(null=True)
@@ -677,6 +678,7 @@ class RenderJob(models.Model):
     UNFINISHED = (QUEUED, RUNNING, PAUSING, PAUSED)
 
     sequence = models.BigAutoField(primary_key=True)
+    rank = models.BigIntegerField(default=0)
     id = models.UUIDField(default=uuid.uuid4, unique=True)
     source = models.ForeignKey(SourceTrack, on_delete=models.CASCADE)
     static = models.OneToOneField(StaticMix, null=True, on_delete=models.SET_NULL, related_name='render')
@@ -699,7 +701,7 @@ class RenderJob(models.Model):
     finished = models.DateTimeField(null=True)
 
     class Meta:
-        ordering = ['sequence']
+        ordering = ['rank', 'sequence']
         constraints = [
             models.CheckConstraint(check=models.Q(static=None) | models.Q(dynamic=None),
                                    name='one_render_target'),

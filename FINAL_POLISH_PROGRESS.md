@@ -1,0 +1,66 @@
+# Final polish progress
+
+Updated: 2026-12-31
+
+## Environment
+
+- Branch: `feature/final-polish`
+- Worktree: `.worktrees/final-polish`
+- Base verified: `eda59ae629efd64fe41bffc8ac665cf91a3a331d`
+- Live remote branch check matched the validated commit at start.
+
+## Milestone 1 — Persistent queue reordering
+
+- [x] Model rank/revision migration with populated-data backfill (`0018_queue_reorder`)
+- [x] Transactional reorder API with stale-revision conflict snapshot
+- [x] Reservation/claim use the same rank order and invalidate stale dispatches
+- [x] Queue UI drag handle, labeled Move up/Move down, focus and announcements
+- [x] Backend/frontend tests and race verification
+- [ ] Isolated preview restart persistence verification (deferred to final isolated preview)
+- [x] Commit
+
+Validation:
+- `manage.py check` and `makemigrations --check --dry-run`: pass (only existing staticfiles/assets warning).
+- `manage.py test api.test_render_queue api.test_queue_reorder api.test_stem_migration`: 19 tests pass.
+- `python3.11 -m scripts.test_queue_reorder_races`: pass with separate SQLite connections.
+- `node test-render-queue.js`: pass.
+- `npm run build`: pass.
+
+## Milestone 2 — Active elapsed time and ETA
+
+- [ ] Attempt-scoped monotonic high-water timing persistence
+- [ ] Stage and progress estimator for all separator families
+- [ ] Queue, mix table and mixer ETA display without excess library refresh
+- [ ] Deterministic clock/estimator tests
+- [ ] Commit
+
+## Milestone 3 — Batch song and folder submission
+
+- [ ] Durable per-item idempotency model/endpoint with rollback and cleanup
+- [ ] Deterministic multi-file/folder picker and shared mix controls
+- [ ] Sequential submit, summary and retry failures
+- [ ] Tests
+- [ ] Commit
+
+## Milestone 4 — Automatic stem loading
+
+- [ ] Automatic playback session keyed by mix and stem set
+- [ ] Synchronized scheduling, seeking, buffering and disposal
+- [ ] Synthetic impulse alignment tests including 12 stems
+- [ ] Remove manual Load all stems path after validation
+- [ ] Commit
+
+## Milestone 5 — Secure local file explorer integration
+
+- [ ] Folder eligibility endpoint and local mapping
+- [ ] Authenticated loopback helper with strict path/origin validation
+- [ ] Compact folder action with Copy Folder Path fallback
+- [ ] Security and stub-opener tests
+- [ ] Commit
+
+## Milestone 6 — Regression validation and handoff
+
+- [ ] Full backend/frontend test suites and builds
+- [ ] Isolated preview end-to-end verification
+- [ ] Documentation and handoff
+- [ ] Push `feature/final-polish` to `origin` and verify SHA
