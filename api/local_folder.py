@@ -1,4 +1,4 @@
-"""Eligibility and host-path mapping for opening published result folders."""
+"""Eligibility and relative mapping for opening published result folders."""
 import os
 import stat
 import urllib.parse
@@ -11,10 +11,7 @@ from .recovery import storage_is_local
 
 LOCAL_FOLDER_CONFIG_ENV = (
     'LOCAL_FOLDER_HELPER_URL',
-    'LOCAL_FOLDER_TOKEN',
-    'LOCAL_FOLDER_HOST_ROOT',
 )
-MIN_TOKEN_LENGTH = 16
 
 
 class Ineligible(Exception):
@@ -53,25 +50,14 @@ def local_folder_config():
     if not storage_is_local():
         return None
     helper_url = _clean_env('LOCAL_FOLDER_HELPER_URL')
-    token = _clean_env('LOCAL_FOLDER_TOKEN')
-    host_root = _clean_env('LOCAL_FOLDER_HOST_ROOT')
-    if not helper_url or not token or not host_root:
+    if not helper_url:
         return None
     if not _is_loopback_helper_url(helper_url):
         return None
     normalized_helper = helper_url.rstrip('/')
     if not normalized_helper or not _is_loopback_helper_url(normalized_helper):
         return None
-    if len(token) < MIN_TOKEN_LENGTH or any(character.isspace() for character in token):
-        return None
-    root = Path(host_root)
-    if not root.is_absolute() or '..' in root.parts:
-        return None
-    return {
-        'helper_url': normalized_helper,
-        'token': token,
-        'root': str(root),
-    }
+    return {'helper_url': normalized_helper}
 
 
 def _media_prefix():
@@ -158,16 +144,11 @@ def resolve_published_folder(mix, kind):
     return expected_parent
 
 
-def folder_info(mix, kind, config=None):
+def folder_info(mix, kind):
     """Build the eligibility response for a published mix."""
-    active = config or local_folder_config()
-    if not active:
-        raise Ineligible('Local folder actions are not configured.')
     relative = resolve_published_folder(mix, kind)
-    host_path = Path(active['root']) / str(mix.id)
     return {
         'available': True,
         'folder': str(mix.id),
         'relative_path': relative.as_posix(),
-        'path': str(host_path),
     }

@@ -80,8 +80,9 @@ class FolderHelperTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
-        self.token = 'session-token-0123456789abcdef'
-        self.service = fh.FolderService(str(self.root), self.app_origin, self.token, str(self.opener))
+        self.service = fh.FolderService(str(self.root), self.app_origin, str(self.opener))
+        self.pairing_code = self.service.pairing_code
+        self.token = self.service.pair(self.pairing_code)
         self.helper_server = fh.create_server(self.service, 0)
         self.helper_thread = threading.Thread(target=self.helper_server.serve_forever, daemon=True)
         self.helper_thread.start()
@@ -93,7 +94,12 @@ class FolderHelperTests(unittest.TestCase):
         (self.root / self.valid_id).mkdir()
 
     def app_payload(self, folder=None, available=True):
-        self.app_state['payload'] = {'available': available, 'folder': folder or self.valid_id}
+        folder_id = folder or self.valid_id
+        self.app_state['payload'] = {
+            'available': available,
+            'folder': folder_id,
+            'relative_path': f'separate/{folder_id}',
+        }
         self.app_state['status'] = 200
 
     def call(self, method='POST', body=None, origin=None, token=None, headers=None, path='/open'):
@@ -122,10 +128,14 @@ class FolderHelperTests(unittest.TestCase):
         self.assertEqual(status, 200, payload)
         self.assertTrue(payload['opened'])
         expected = str((self.root.resolve() / self.valid_id))
-        self.assertEqual(payload['path'], expected)
+        self.assertNotIn('path', payload)
         self.assertEqual(json.loads(self.opener_log.read_text()), [expected])
         self.assertEqual(headers.get('Access-Control-Allow-Origin'), self.app_origin)
         self.assertEqual(self.app_state['hits'], [f'/api/local-folder/static/{self.valid_id}/'])
+
+        status, _, path = self.call(body={'kind': 'static', 'id': self.valid_id}, path='/path')
+        self.assertEqual(status, 200)
+        self.assertEqual(path, {'available': True, 'path': expected})
 
         preflight = {
             'Origin': self.app_origin,
@@ -199,12 +209,12 @@ class FolderHelperTests(unittest.TestCase):
     def test_rejects_traversal_response_corrupt_response_and_unpublished_result(self):
         self.app_payload(folder='../outside')
         status, headers, payload = self.call(body={'kind': 'static', 'id': self.valid_id})
-        self.assertEqual(status, 409)
+        self.assertEqual(status, 502)
         self.assertFalse(payload['opened'])
         self.assert_not_opened()
 
         self.app_payload(folder=str(uuid4()))
-        self.assertEqual(self.call(body={'kind': 'static', 'id': self.valid_id})[0], 409)
+        self.assertEqual(self.call(body={'kind': 'static', 'id': self.valid_id})[0], 502)
         self.assert_not_opened()
 
         self.app_state['status'] = 409
@@ -257,7 +267,8 @@ class FolderHelperTests(unittest.TestCase):
             'time.sleep(30)\n'
         )
         foreground.chmod(foreground.stat().st_mode | stat.S_IXUSR)
-        service = fh.FolderService(str(self.root), self.app_origin, self.token, str(foreground))
+        service = fh.FolderService(str(self.root), self.app_origin, str(foreground))
+        token = service.pair(service.pairing_code)
         server = fh.create_server(service, 0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -268,7 +279,7 @@ class FolderHelperTests(unittest.TestCase):
             status, _, raw = request(
                 self.opener_http, url, headers={
                     'Origin': self.app_origin,
-                    'Authorization': f'Bearer {self.token}',
+                    'Authorization': f'Bearer {token}',
                     'Content-Type': 'application/json',
                 },
                 body={'kind': 'static', 'id': self.valid_id},
@@ -290,15 +301,52 @@ class FolderHelperTests(unittest.TestCase):
                 except (ProcessLookupError, ValueError):
                     pass
 
+    def test_pairing_code_is_single_use_short_lived_and_not_an_app_response(self):
+        clock = [10.0]
+        service = fh.FolderService(str(self.root), self.app_origin, str(self.opener),
+                                   clock=lambda: clock[0])
+        server = fh.create_server(service, 0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_address[1]}/pair'
+        code = service.pairing_code
+        status, headers, payload = request(self.opener_http, url, headers={
+            'Origin': 'http://evil.example', 'Content-Type': 'application/json',
+        }, body={'code': code})
+        self.assertEqual(status, 403)
+        self.assertNotIn(b'token', payload or b'')
+        self.assertIsNone(service.token)
+
+        status, headers, payload = request(self.opener_http, url, headers={
+            'Origin': self.app_origin, 'Content-Type': 'application/json',
+        }, body={'code': code})
+        self.assertEqual(status, 200, payload)
+        payload = json.loads(payload)
+        self.assertTrue(payload['paired'])
+        self.assertEqual(payload['expires_in'], fh.SESSION_TTL)
+        self.assertEqual(headers.get('Cache-Control'), 'no-store')
+        self.assertNotIn('path', payload)
+        status, _, replay = request(self.opener_http, url, headers={
+            'Origin': self.app_origin, 'Content-Type': 'application/json',
+        }, body={'code': code})
+        self.assertEqual(status, 401)
+        replay = json.loads(replay)
+        self.assertFalse(replay['paired'])
+
+        expired = fh.FolderService(str(self.root), self.app_origin, str(self.opener),
+                                   clock=lambda: clock[0])
+        clock[0] += fh.PAIRING_TTL
+        with self.assertRaises(fh.LaunchError):
+            expired.pair(expired.pairing_code)
+
     def test_config_validation(self):
         self.assertEqual(fh.validate_app_origin('http://127.0.0.1:18492/'), 'http://127.0.0.1:18492')
         for bad in ('', 'http://example.com', 'http://127.0.0.1:18492/path',
                     'http://user@127.0.0.1:18492', 'ftp://127.0.0.1:1'):
             with self.assertRaises(fh.ConfigError):
                 fh.validate_app_origin(bad)
-        for bad in ('', 'short', 'has space in token value'):
-            with self.assertRaises(fh.ConfigError):
-                fh.validate_token(bad)
         with self.assertRaises(fh.ConfigError):
             fh.validate_root('relative')
         with self.assertRaises(fh.ConfigError):

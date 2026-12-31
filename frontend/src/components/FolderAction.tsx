@@ -8,14 +8,12 @@ export type FolderKind = 'static' | 'dynamic';
 interface FolderConfig {
   available: boolean;
   helper_url?: string;
-  token?: string;
 }
 
 interface FolderInfo {
   available: boolean;
   folder?: string;
   relative_path?: string;
-  path?: string;
   error?: string;
 }
 
@@ -23,8 +21,7 @@ export interface FolderTarget {
   kind: FolderKind;
   id: string;
   helperUrl: string;
-  token: string;
-  path: string;
+  relativePath: string;
 }
 
 interface JsonResponse {
@@ -39,7 +36,8 @@ export type FetchLike = (url: string, options?: RequestInit) => Promise<{
   json(): Promise<any>;
 }>;
 
-export type FolderLaunchResult = { ok: true; path: string } | { ok: false; error: string };
+export type FolderLaunchResult = { ok: true } | { ok: false; error: string; status?: number };
+export type FolderPathResult = { ok: true; path: string } | { ok: false; error: string; status?: number };
 
 const defaultGet: GetJson = async url => {
   try {
@@ -60,24 +58,25 @@ export function normalizeFolderConfig(data: any): FolderConfig | null {
   if (typeof data.helper_url !== 'string' || !data.helper_url.trim()) {
     return null;
   }
-  if (typeof data.token !== 'string' || !data.token.trim()) {
-    return null;
-  }
-  return { available: true, helper_url: data.helper_url, token: data.token };
+  return { available: true, helper_url: data.helper_url };
 }
 
 export function normalizeFolderInfo(data: any): FolderInfo | null {
   if (!data || typeof data !== 'object' || data.available !== true) {
     return null;
   }
-  if (typeof data.path !== 'string' || !data.path.startsWith('/')) {
+  if (
+    typeof data.folder !== 'string' ||
+    typeof data.relative_path !== 'string' ||
+    data.relative_path.startsWith('/') ||
+    data.relative_path.split('/').some((part: string) => !part || part === '.' || part === '..')
+  ) {
     return null;
   }
   return {
     available: true,
-    folder: typeof data.folder === 'string' ? data.folder : undefined,
-    relative_path: typeof data.relative_path === 'string' ? data.relative_path : undefined,
-    path: data.path,
+    folder: data.folder,
+    relative_path: data.relative_path,
     error: typeof data.error === 'string' ? data.error : undefined,
   };
 }
@@ -95,24 +94,67 @@ export async function loadFolderTarget(
   try {
     const configResponse = await get('/api/local-folder/');
     const config = normalizeFolderConfig(configResponse.data);
-    if (!config || !config.helper_url || !config.token) {
+    if (!config || !config.helper_url) {
       return null;
     }
     const infoResponse = await get(`/api/local-folder/${kind}/${encodeURIComponent(id)}/`);
     const info = normalizeFolderInfo(infoResponse.data);
-    if (!info || !info.path) {
+    if (!info || !info.relative_path || info.folder !== id) {
       return null;
     }
     return {
       kind,
       id,
       helperUrl: config.helper_url,
-      token: config.token,
-      path: info.path,
+      relativePath: info.relative_path,
     };
   } catch (error) {
     return null;
   }
+}
+
+async function helperPost(
+  helperUrl: string,
+  endpoint: string,
+  options: RequestInit,
+  fetcher: FetchLike
+): Promise<{ ok: boolean; status: number; data: any }> {
+  const base = helperUrl.replace(/\/+$/, '');
+  let response;
+  try {
+    response = await fetcher(`${base}/${endpoint}`, options);
+  } catch {
+    return { ok: false, status: 0, data: undefined };
+  }
+  let data: any;
+  try {
+    data = await response.json();
+  } catch {
+    data = undefined;
+  }
+  return { ok: response.ok, status: response.status, data };
+}
+
+export async function pairFolderHelper(
+  helperUrl: string,
+  code: string,
+  fetcher: FetchLike = defaultFetch
+): Promise<{ ok: true; token: string } | { ok: false; error: string; status?: number }> {
+  const response = await helperPost(helperUrl, 'pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code }),
+  }, fetcher);
+  if (!response.ok) {
+    const message = response.data && typeof response.data.error === 'string'
+      ? response.data.error
+      : 'Could not pair with the local folder helper.';
+    return { ok: false, error: message, status: response.status };
+  }
+  if (!response.data || response.data.paired !== true || typeof response.data.token !== 'string') {
+    return { ok: false, error: 'Local folder helper returned an invalid pairing response.' };
+  }
+  return { ok: true, token: response.data.token };
 }
 
 export async function launchFolder(
@@ -122,34 +164,52 @@ export async function launchFolder(
   id: string,
   fetcher: FetchLike = defaultFetch
 ): Promise<FolderLaunchResult> {
-  const base = helperUrl.replace(/\/+$/, '');
-  let response;
-  try {
-    response = await fetcher(`${base}/open`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ kind, id }),
-    });
-  } catch (error) {
+  const response = await helperPost(helperUrl, 'open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ kind, id }),
+  }, fetcher);
+  if (!response.status) {
     return { ok: false, error: 'Local folder helper is not reachable.' };
   }
-  let data: any;
-  try {
-    data = await response.json();
-  } catch (error) {
-    data = undefined;
-  }
   if (!response.ok) {
-    const message = data && typeof data.error === 'string' ? data.error : `Could not open folder (${response.status}).`;
-    return { ok: false, error: message };
+    const message = response.data && typeof response.data.error === 'string'
+      ? response.data.error
+      : `Could not open folder (${response.status}).`;
+    return { ok: false, error: message, status: response.status };
   }
-  if (!data || data.opened !== true || typeof data.path !== 'string') {
+  if (!response.data || response.data.opened !== true) {
     return { ok: false, error: 'Local folder helper returned an invalid response.' };
   }
-  return { ok: true, path: data.path };
+  return { ok: true };
+}
+
+export async function resolveFolderPath(
+  helperUrl: string,
+  token: string,
+  kind: FolderKind,
+  id: string,
+  fetcher: FetchLike = defaultFetch
+): Promise<FolderPathResult> {
+  const response = await helperPost(helperUrl, 'path', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ kind, id }),
+  }, fetcher);
+  if (!response.status) {
+    return { ok: false, error: 'Local folder helper is not reachable.' };
+  }
+  if (!response.ok) {
+    const message = response.data && typeof response.data.error === 'string'
+      ? response.data.error
+      : `Could not resolve folder path (${response.status}).`;
+    return { ok: false, error: message, status: response.status };
+  }
+  if (!response.data || response.data.available !== true ||
+      typeof response.data.path !== 'string' || !response.data.path.startsWith('/')) {
+    return { ok: false, error: 'Local folder helper returned an invalid path response.' };
+  }
+  return { ok: true, path: response.data.path };
 }
 
 export async function copyFolderPath(path: string): Promise<void> {
@@ -182,6 +242,7 @@ interface ViewProps {
   show: boolean;
   launching: boolean;
   launchError?: string;
+  canCopy: boolean;
   copied: boolean;
   className?: string;
   onOpen: () => void;
@@ -193,7 +254,7 @@ interface ViewProps {
  * launch attempt fails while a validated local mapping is available.
  */
 export const FolderActionView: React.FC<ViewProps> = props => {
-  const { show, launching, launchError, copied, className, onOpen, onCopy } = props;
+  const { show, launching, launchError, canCopy, copied, className, onOpen, onCopy } = props;
   if (!show) {
     return null;
   }
@@ -209,7 +270,7 @@ export const FolderActionView: React.FC<ViewProps> = props => {
         onClick={onOpen}>
         <Folder />
       </Button>
-      {launchError && (
+      {launchError && canCopy && (
         <>
           <Button
             type="button"
@@ -247,8 +308,11 @@ interface Props {
 
 interface State {
   target?: FolderTarget;
+  copyPath?: string;
+  token?: string;
   launching: boolean;
   launchError?: string;
+  canCopy: boolean;
   copied: boolean;
 }
 
@@ -259,8 +323,11 @@ class FolderAction extends React.Component<Props, State> {
     super(props);
     this.state = {
       target: undefined,
+      copyPath: undefined,
+      token: undefined,
       launching: false,
       launchError: undefined,
+      canCopy: false,
       copied: false,
     };
   }
@@ -272,7 +339,10 @@ class FolderAction extends React.Component<Props, State> {
 
   componentDidUpdate(prevProps: Props): void {
     if (prevProps.kind !== this.props.kind || prevProps.id !== this.props.id) {
-      this.setState({ target: undefined, launching: false, launchError: undefined, copied: false });
+      this.setState({
+        target: undefined, copyPath: undefined, token: undefined, launching: false,
+        launchError: undefined, canCopy: false, copied: false,
+      });
       void this.load();
     }
   }
@@ -305,23 +375,56 @@ class FolderAction extends React.Component<Props, State> {
     if (!target || this.state.launching) {
       return;
     }
-    this.setState({ launching: true, launchError: undefined, copied: false });
-    const launcher =
-      this.props.launch ||
-      ((current: FolderTarget) => launchFolder(current.helperUrl, current.token, current.kind, current.id));
+    this.setState({ launching: true, launchError: undefined, canCopy: false, copied: false, copyPath: undefined });
     let result: FolderLaunchResult;
     try {
-      result = await launcher(target);
+      let token = this.state.token;
+      if (!token) {
+        const code = typeof window !== 'undefined'
+          ? window.prompt('Enter the one-time pairing code printed by the local folder helper.')
+          : null;
+        if (!code) {
+          throw new Error('Pairing code is required to open local result folders.');
+        }
+        const paired = await pairFolderHelper(target.helperUrl, code);
+        if (!paired.ok) {
+          throw new Error(paired.error);
+        }
+        token = paired.token;
+        if (this.mounted) {
+          this.setState({ token });
+        }
+      }
+      result = this.props.launch
+        ? await this.props.launch(target)
+        : await launchFolder(target.helperUrl, token, target.kind, target.id);
     } catch (error) {
-      result = { ok: false, error: 'Could not open folder.' };
+      result = { ok: false, error: String(error) };
     }
     if (!this.mounted) {
       return;
     }
     if (result.ok) {
-      this.setState({ launching: false });
+      this.setState({ launching: false, launchError: undefined, canCopy: false });
     } else {
-      this.setState({ launching: false, launchError: result.error });
+      const token = result.status === 401 ? undefined : this.state.token;
+      let path: string | undefined;
+      if (token) {
+        const resolved = await resolveFolderPath(target.helperUrl, token, target.kind, target.id);
+        if (resolved.ok) {
+          path = resolved.path;
+        }
+      }
+      if (!this.mounted) {
+        return;
+      }
+      this.setState({
+        copyPath: path,
+        token,
+        launching: false,
+        launchError: result.error,
+        canCopy: Boolean(path),
+      });
     }
   };
 
@@ -330,12 +433,12 @@ class FolderAction extends React.Component<Props, State> {
   };
 
   tryCopy = async (): Promise<void> => {
-    const target = this.state.target;
-    if (!target) {
+    const path = this.state.copyPath;
+    if (!path) {
       return;
     }
     try {
-      await copyFolderPath(target.path);
+      await copyFolderPath(path);
       if (this.mounted) {
         this.setState({ copied: true });
       }
@@ -347,12 +450,13 @@ class FolderAction extends React.Component<Props, State> {
   };
 
   render(): JSX.Element | null {
-    const { target, launching, launchError, copied } = this.state;
+    const { target, launching, launchError, canCopy, copied } = this.state;
     return (
       <FolderActionView
         show={Boolean(target)}
         launching={launching}
         launchError={launchError}
+        canCopy={canCopy}
         copied={copied}
         className={this.props.className}
         onOpen={this.open}

@@ -11,40 +11,40 @@ require.extensions['.tsx'] = (module, filename) => {
 };
 require.extensions['.ts'] = require.extensions['.tsx'];
 const {
-  normalizeFolderConfig, normalizeFolderInfo, loadFolderTarget, launchFolder,
+  normalizeFolderConfig, normalizeFolderInfo, loadFolderTarget, pairFolderHelper, launchFolder, resolveFolderPath,
   copyFolderPath, FolderActionView,
 } = require('./src/components/FolderAction');
 const FolderAction = require('./src/components/FolderAction').default;
 
 (async () => {
-  assert.deepStrictEqual(normalizeFolderConfig({ available: true, helper_url: 'http://127.0.0.1:18765', token: 'session-token' }), {
-    available: true, helper_url: 'http://127.0.0.1:18765', token: 'session-token',
+  assert.deepStrictEqual(normalizeFolderConfig({ available: true, helper_url: 'http://127.0.0.1:18765' }), {
+    available: true, helper_url: 'http://127.0.0.1:18765',
   });
   assert.strictEqual(normalizeFolderConfig({ available: false }), null);
-  assert.strictEqual(normalizeFolderConfig({ available: true, helper_url: '', token: 'x' }), null);
-  assert.strictEqual(normalizeFolderConfig({ available: true, helper_url: 'http://127.0.0.1:1', token: '  ' }), null);
+  assert.strictEqual(normalizeFolderConfig({ available: true, helper_url: '' }), null);
   assert.strictEqual(normalizeFolderConfig(null), null);
   assert.deepStrictEqual(normalizeFolderInfo({
-    available: true, folder: 'id', relative_path: 'separate/id', path: '/host/separate/id',
+    available: true, folder: 'id', relative_path: 'separate/id', path: '/host/private/path',
   }), {
-    available: true, folder: 'id', relative_path: 'separate/id', path: '/host/separate/id', error: undefined,
+    available: true, folder: 'id', relative_path: 'separate/id', error: undefined,
   });
-  assert.strictEqual(normalizeFolderInfo({ available: false, path: '/host/separate/id' }), null);
-  assert.strictEqual(normalizeFolderInfo({ available: true, path: 'relative/path' }), null);
+  assert.strictEqual(normalizeFolderInfo({ available: false, relative_path: 'separate/id' }), null);
+  assert.strictEqual(normalizeFolderInfo({ available: true, folder: 'id', relative_path: '/host/path' }), null);
+  assert.strictEqual(normalizeFolderInfo({ available: true, folder: 'id', relative_path: 'separate/../secret' }), null);
   assert.strictEqual(normalizeFolderInfo({ available: true }), null);
 
   const hits = [];
   const target = await loadFolderTarget('static', 'mix-id', async url => {
     hits.push(url);
     if (url === '/api/local-folder/') {
-      return { status: 200, data: { available: true, helper_url: 'http://127.0.0.1:18765', token: 'session-token-123456' } };
+      return { status: 200, data: { available: true, helper_url: 'http://127.0.0.1:18765' } };
     }
-    return { status: 200, data: { available: true, path: '/host/separate/mix-id', folder: 'mix-id' } };
+    return { status: 200, data: { available: true, relative_path: 'separate/mix-id', folder: 'mix-id' } };
   });
   assert.deepStrictEqual(hits, ['/api/local-folder/', '/api/local-folder/static/mix-id/']);
   assert.deepStrictEqual(target, {
     kind: 'static', id: 'mix-id', helperUrl: 'http://127.0.0.1:18765',
-    token: 'session-token-123456', path: '/host/separate/mix-id',
+    relativePath: 'separate/mix-id',
   });
   assert.strictEqual(await loadFolderTarget('dynamic', 'id', async () => ({
     status: 200, data: { available: false },
@@ -52,7 +52,7 @@ const FolderAction = require('./src/components/FolderAction').default;
   let infoHits = 0;
   assert.strictEqual(await loadFolderTarget('dynamic', 'id', async url => {
     if (url === '/api/local-folder/') {
-      return { status: 200, data: { available: true, helper_url: 'http://127.0.0.1:18765', token: 'token' } };
+      return { status: 200, data: { available: true, helper_url: 'http://127.0.0.1:18765' } };
     }
     infoHits += 1;
     return { status: 409, data: { available: false, error: 'not published' } };
@@ -60,20 +60,20 @@ const FolderAction = require('./src/components/FolderAction').default;
   assert.strictEqual(infoHits, 1);
   assert.strictEqual(await loadFolderTarget('dynamic', 'id', async url => {
     if (url === '/api/local-folder/') {
-      return { status: 200, data: { available: true, helper_url: 'http://127.0.0.1:18765', token: 'token' } };
+      return { status: 200, data: { available: true, helper_url: 'http://127.0.0.1:18765' } };
     }
-    return { status: 200, data: { available: true, path: 'relative' } };
+    return { status: 200, data: { available: true, folder: 'id', relative_path: '../outside' } };
   }), null);
   assert.strictEqual(await loadFolderTarget('dynamic', 'id', async () => { throw new Error('offline'); }), null);
 
   let request;
   const fetcher = async (url, options) => {
     request = { url, options };
-    return { ok: true, status: 200, json: async () => ({ opened: true, path: '/host/separate/mix-id' }) };
+    return { ok: true, status: 200, json: async () => ({ opened: true }) };
   };
   assert.deepStrictEqual(
     await launchFolder('http://127.0.0.1:18765/', 'session-token', 'dynamic', 'mix-id', fetcher),
-    { ok: true, path: '/host/separate/mix-id' }
+    { ok: true }
   );
   assert.strictEqual(request.url, 'http://127.0.0.1:18765/open');
   assert.strictEqual(request.options.method, 'POST');
@@ -81,21 +81,38 @@ const FolderAction = require('./src/components/FolderAction').default;
   assert.strictEqual(request.options.headers['Content-Type'], 'application/json');
   assert.deepStrictEqual(JSON.parse(request.options.body), { kind: 'dynamic', id: 'mix-id' });
 
+  const paired = await pairFolderHelper('http://127.0.0.1:18765', 'one-time-code', async (url, options) => {
+    request = { url, options };
+    return { ok: true, status: 200, json: async () => ({ paired: true, token: 'short-lived-session' }) };
+  });
+  assert.deepStrictEqual(paired, { ok: true, token: 'short-lived-session' });
+  assert.strictEqual(request.url, 'http://127.0.0.1:18765/pair');
+  assert.strictEqual(request.options.headers.Authorization, undefined);
+  assert.deepStrictEqual(JSON.parse(request.options.body), { code: 'one-time-code' });
+
+  const resolved = await resolveFolderPath('http://127.0.0.1:18765', 'short-lived-session', 'static', 'mix-id',
+    async (url, options) => {
+      request = { url, options };
+      return { ok: true, status: 200, json: async () => ({ available: true, path: '/host/separate/mix-id' }) };
+    });
+  assert.deepStrictEqual(resolved, { ok: true, path: '/host/separate/mix-id' });
+  assert.strictEqual(request.url, 'http://127.0.0.1:18765/path');
+
   const launchError = await launchFolder('http://127.0.0.1:18765', 't', 'static', 'id', async () => ({
     ok: false, status: 409, json: async () => ({ opened: false, error: 'Result is no longer published.' }),
   }));
-  assert.deepStrictEqual(launchError, { ok: false, error: 'Result is no longer published.' });
+  assert.deepStrictEqual(launchError, { ok: false, error: 'Result is no longer published.', status: 409 });
   const launchStatus = await launchFolder('http://127.0.0.1:18765', 't', 'static', 'id', async () => ({
     ok: false, status: 502, json: async () => { throw new Error('no body'); },
   }));
-  assert.deepStrictEqual(launchStatus, { ok: false, error: 'Could not open folder (502).' });
+  assert.deepStrictEqual(launchStatus, { ok: false, error: 'Could not open folder (502).', status: 502 });
   const unreachable = await launchFolder('http://127.0.0.1:18765', 't', 'static', 'id', async () => {
     throw new Error('connection refused');
   });
   assert.strictEqual(unreachable.ok, false);
   assert.match(unreachable.error, /not reachable/);
   const invalid = await launchFolder('http://127.0.0.1:18765', 't', 'static', 'id', async () => ({
-    ok: true, status: 200, json: async () => ({ opened: true }),
+    ok: true, status: 200, json: async () => ({}),
   }));
   assert.strictEqual(invalid.ok, false);
   assert.match(invalid.error, /invalid response/);
@@ -159,10 +176,10 @@ const FolderAction = require('./src/components/FolderAction').default;
 
   const noop = () => {};
   assert.strictEqual(renderToStaticMarkup(React.createElement(FolderActionView, {
-    show: false, launching: false, copied: false, onOpen: noop, onCopy: noop,
+    show: false, launching: false, canCopy: false, copied: false, onOpen: noop, onCopy: noop,
   })), '');
   const ready = renderToStaticMarkup(React.createElement(FolderActionView, {
-    show: true, launching: false, copied: false, className: 'ml-2', onOpen: noop, onCopy: noop,
+    show: true, launching: false, canCopy: false, copied: false, className: 'ml-2', onOpen: noop, onCopy: noop,
   }));
   assert.match(ready, /Open result folder/);
   assert.match(ready, /folder-action/);
@@ -170,19 +187,19 @@ const FolderAction = require('./src/components/FolderAction').default;
   assert.doesNotMatch(ready, /Copy Folder Path/);
   assert.doesNotMatch(ready, /Copied/);
   const launching = renderToStaticMarkup(React.createElement(FolderActionView, {
-    show: true, launching: true, copied: false, onOpen: noop, onCopy: noop,
+    show: true, launching: true, canCopy: false, copied: false, onOpen: noop, onCopy: noop,
   }));
   assert.match(launching, /Open result folder/);
   assert.match(launching, /disabled/);
   const failed = renderToStaticMarkup(React.createElement(FolderActionView, {
-    show: true, launching: false, launchError: 'Local folder helper is not reachable.', copied: false,
+    show: true, launching: false, launchError: 'Local folder helper is not reachable.', canCopy: true, copied: false,
     onOpen: noop, onCopy: noop,
   }));
   assert.match(failed, /Copy Folder Path/);
   assert.match(failed, /role="alert"/);
   assert.match(failed, /Local folder helper is not reachable/);
   const copiedView = renderToStaticMarkup(React.createElement(FolderActionView, {
-    show: true, launching: false, launchError: 'failed', copied: true, onOpen: noop, onCopy: noop,
+    show: true, launching: false, launchError: 'failed', canCopy: true, copied: true, onOpen: noop, onCopy: noop,
   }));
   assert.match(copiedView, /Copied/);
   assert.doesNotMatch(copiedView, /Copy Folder Path/);

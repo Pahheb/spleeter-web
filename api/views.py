@@ -546,39 +546,45 @@ class BatchSubmissionView(APIView):
 
 
 class LocalFolderConfigView(APIView):
-    """Return opt-in local folder helper settings when this deployment supports it."""
+    """Return non-secret local folder helper availability."""
+    @staticmethod
+    def no_store(response):
+        response['Cache-Control'] = 'no-store'
+        response['Pragma'] = 'no-cache'
+        return response
+
     def get(self, request):
         config = local_folder.local_folder_config()
         if not config:
-            return JsonResponse({'available': False})
-        return JsonResponse({
-            'available': True,
-            'helper_url': config['helper_url'],
-            'token': config['token'],
-        })
+            return self.no_store(JsonResponse({'available': False}))
+        return self.no_store(JsonResponse({'available': True, 'helper_url': config['helper_url']}))
 
 
 class LocalFolderView(APIView):
-    """Resolve eligibility and host path for one completed mix."""
+    """Resolve eligibility and safe relative mapping for one completed mix."""
     def get(self, request, kind, id):
         config = local_folder.local_folder_config()
         if not config:
-            return JsonResponse({'available': False, 'error': 'Local folder actions are unavailable.'}, status=404)
+            return LocalFolderConfigView.no_store(
+                JsonResponse({'available': False, 'error': 'Local folder actions are unavailable.'}, status=404))
         if kind == 'static':
             queryset = StaticMix.objects.all()
         elif kind == 'dynamic':
             queryset = DynamicMix.objects.prefetch_related('additional_stems')
         else:
-            return JsonResponse({'available': False, 'error': 'Unknown result type.'}, status=404)
+            return LocalFolderConfigView.no_store(
+                JsonResponse({'available': False, 'error': 'Unknown result type.'}, status=404))
         try:
             mix = queryset.get(pk=id)
         except (StaticMix.DoesNotExist, DynamicMix.DoesNotExist):
-            return JsonResponse({'available': False, 'error': 'Result not found.'}, status=404)
+            return LocalFolderConfigView.no_store(
+                JsonResponse({'available': False, 'error': 'Result not found.'}, status=404))
         try:
-            info = local_folder.folder_info(mix, kind, config=config)
+            info = local_folder.folder_info(mix, kind)
         except local_folder.Ineligible as error:
-            return JsonResponse({'available': False, 'error': str(error)}, status=409)
-        return JsonResponse(info)
+            return LocalFolderConfigView.no_store(
+                JsonResponse({'available': False, 'error': str(error)}, status=409))
+        return LocalFolderConfigView.no_store(JsonResponse(info))
 
 
 class RecoveryScanView(APIView):

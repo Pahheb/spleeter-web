@@ -30,8 +30,6 @@ class LocalFolderTests(TestCase):
         self.client = APIClient()
         self.env = patch.dict(os.environ, {
             'LOCAL_FOLDER_HELPER_URL': 'http://127.0.0.1:18765',
-            'LOCAL_FOLDER_TOKEN': 'test-session-token-1234567890',
-            'LOCAL_FOLDER_HOST_ROOT': str(self.host_root),
         })
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -91,18 +89,8 @@ class LocalFolderTests(TestCase):
             mix = self.static_mix()
             self.assertEqual(self.info('static', mix).status_code, 404)
             for values in (
-                {'LOCAL_FOLDER_HELPER_URL': 'http://example.com:18765',
-                 'LOCAL_FOLDER_TOKEN': 'x' * 32,
-                 'LOCAL_FOLDER_HOST_ROOT': str(self.host_root)},
-                {'LOCAL_FOLDER_HELPER_URL': 'http://127.0.0.1:18765/path',
-                 'LOCAL_FOLDER_TOKEN': 'x' * 32,
-                 'LOCAL_FOLDER_HOST_ROOT': str(self.host_root)},
-                {'LOCAL_FOLDER_HELPER_URL': 'http://127.0.0.1:18765',
-                 'LOCAL_FOLDER_TOKEN': 'short',
-                 'LOCAL_FOLDER_HOST_ROOT': str(self.host_root)},
-                {'LOCAL_FOLDER_HELPER_URL': 'http://127.0.0.1:18765',
-                 'LOCAL_FOLDER_TOKEN': 'x' * 32,
-                 'LOCAL_FOLDER_HOST_ROOT': 'relative/path'},
+                {'LOCAL_FOLDER_HELPER_URL': 'http://example.com:18765'},
+                {'LOCAL_FOLDER_HELPER_URL': 'http://127.0.0.1:18765/path'},
             ):
                 os.environ.update(values)
                 self.assertEqual(self.client.get('/api/local-folder/').json(), {'available': False})
@@ -116,14 +104,39 @@ class LocalFolderTests(TestCase):
             mix = self.static_mix()
             self.assertEqual(self.info('static', mix).status_code, 404)
 
-    def test_config_returns_helper_url_and_token(self):
+    def test_config_returns_only_nonsecret_helper_url_without_caching(self):
         response = self.client.get('/api/local-folder/')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {
             'available': True,
             'helper_url': 'http://127.0.0.1:18765',
-            'token': 'test-session-token-1234567890',
         })
+        self.assertEqual(response['Cache-Control'], 'no-store')
+        self.assertNotIn('token', response.json())
+        self.assertNotIn('path', response.json())
+
+    def test_remote_unauthenticated_requests_never_receive_credentials_or_host_paths(self):
+        config = self.client.get(
+            '/api/local-folder/', REMOTE_ADDR='203.0.113.9', HTTP_ORIGIN='https://untrusted.example')
+        self.assertEqual(config.status_code, 200)
+        self.assertEqual(config['Cache-Control'], 'no-store')
+        self.assertNotIn('token', config.json())
+        self.assertNotIn('path', config.json())
+
+        mix = self.static_mix()
+        (self.host_root / str(mix.id)).mkdir()
+        info = self.client.get(
+            f'/api/local-folder/static/{mix.id}/',
+            REMOTE_ADDR='203.0.113.9', HTTP_ORIGIN='https://untrusted.example')
+        self.assertEqual(info.status_code, 200, info.content)
+        self.assertEqual(info['Cache-Control'], 'no-store')
+        self.assertEqual(info.json(), {
+            'available': True,
+            'folder': str(mix.id),
+            'relative_path': f'separate/{mix.id}',
+        })
+        self.assertNotIn(str(self.host_root), info.content.decode('utf-8'))
+        self.assertNotIn('token', info.content.decode('utf-8'))
 
     def test_eligible_static_and_dynamic_with_additional_stems(self):
         static = self.static_mix()
@@ -134,7 +147,6 @@ class LocalFolderTests(TestCase):
             'available': True,
             'folder': str(static.id),
             'relative_path': f'separate/{static.id}',
-            'path': str(self.host_root / str(static.id)),
         })
 
         dynamic = self.dynamic_mix()
@@ -145,7 +157,8 @@ class LocalFolderTests(TestCase):
         response = self.info('dynamic', dynamic)
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()['folder'], str(dynamic.id))
-        self.assertEqual(response.json()['path'], str(self.host_root / str(dynamic.id)))
+        self.assertEqual(response.json()['relative_path'], f'separate/{dynamic.id}')
+        self.assertNotIn('path', response.json())
 
     def test_legacy_root_disagreeing_and_missing_outputs_are_ineligible(self):
         legacy = self.static_mix(relative='separate/legacy.mp3')

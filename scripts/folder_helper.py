@@ -2,10 +2,11 @@
 """Opt-in loopback helper that opens published result folders in the desktop file manager.
 
 Run this process as your desktop user, on the host (not in a container), with the
-same per-session token configured in the application. It validates the browser
-Origin and bearer token, asks the configured local app for the published result,
-maps the returned mix UUID under the trusted host media root, rejects traversal
-and symlinks, and invokes the opener with one validated absolute directory path.
+configured local app origin. It prints a one-time pairing code, then validates
+the browser Origin and in-memory bearer token, asks the configured local app for
+the published result, maps the returned mix UUID under the trusted host media
+root, rejects traversal and symlinks, and invokes the opener with one validated
+absolute directory path.
 """
 import argparse
 import hmac
@@ -13,17 +14,21 @@ import http.server
 import json
 import os
 import re
+import secrets
 import stat
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
-MIN_TOKEN_LENGTH = 16
 MAX_BODY = 4096
+PAIRING_TTL = 120
+SESSION_TTL = 8 * 60 * 60
 LOOPBACK_HOSTS = {'127.0.0.1', 'localhost', '::1'}
 
 
@@ -61,13 +66,6 @@ def validate_app_origin(value):
     return f'{parsed.scheme}://{netloc}'
 
 
-def validate_token(value):
-    token = (value or '').strip()
-    if len(token) < MIN_TOKEN_LENGTH or any(character.isspace() for character in token):
-        raise ConfigError('A per-session token of at least 16 non-whitespace characters is required.')
-    return token
-
-
 def validate_root(value):
     raw = Path(value or '')
     if not raw.is_absolute():
@@ -84,15 +82,35 @@ def validate_root(value):
 
 
 class FolderService:
-    def __init__(self, root, app, token, opener='xdg-open'):
+    def __init__(self, root, app, opener='xdg-open', *, clock=time.monotonic):
         self.root = validate_root(root)
         self.app = validate_app_origin(app)
-        self.token = validate_token(token)
         if not isinstance(opener, str) or not opener.strip():
             raise ConfigError('An opener command is required.')
         self.opener = opener.strip()
+        self.clock = clock
+        self.pairing_code = secrets.token_urlsafe(12)
+        self.pairing_expires = clock() + PAIRING_TTL
+        self.token = None
+        self.token_expires = 0
+        self.pairing_lock = threading.Lock()
 
-    def fetch_folder_id(self, kind, id):
+    def pair(self, code):
+        with self.pairing_lock:
+            if (self.token is not None or not isinstance(code, str) or
+                    self.clock() >= self.pairing_expires or
+                    not hmac.compare_digest(code, self.pairing_code)):
+                raise LaunchError(401, 'Pairing code is invalid or expired.')
+            self.pairing_code = ''
+            self.token = secrets.token_urlsafe(32)
+            self.token_expires = self.clock() + SESSION_TTL
+            return self.token
+
+    def authorized(self, token):
+        return bool(self.token and self.clock() < self.token_expires and
+                    isinstance(token, str) and hmac.compare_digest(token, self.token))
+
+    def fetch_folder_info(self, kind, id):
         url = f'{self.app}/api/local-folder/{kind}/{id}/'
         request = urllib.request.Request(url, headers={'Accept': 'application/json'})
 
@@ -126,7 +144,10 @@ class FolderService:
         if not isinstance(payload, dict) or payload.get('available') is not True:
             raise LaunchError(409, 'This result does not have a published local folder.')
         folder = payload.get('folder')
-        if not isinstance(folder, str):
+        relative = payload.get('relative_path')
+        path = PurePosixPath(relative) if isinstance(relative, str) else PurePosixPath('/')
+        if (folder != id or path.is_absolute() or len(path.parts) != 2 or
+                any(part in ('', '.', '..') for part in path.parts) or path.parts[-1] != id):
             raise LaunchError(502, 'The local app returned an invalid response.')
         return folder
 
@@ -169,19 +190,22 @@ class FolderService:
             # Some desktop file managers (notably Dolphin when xdg-open falls
             # back to its generic launcher) stay in the foreground after opening
             # a window. Treat a still-running opener as launched, not as failure.
-            return str(directory)
+            return True
         if returncode != 0:
             raise LaunchError(502, 'Could not launch the desktop file manager.')
-        return str(directory)
+        return True
 
-    def open_result(self, kind, id):
+    def resolve_result(self, kind, id):
         if kind not in ('static', 'dynamic'):
             raise LaunchError(400, 'Invalid result type.')
         if not isinstance(id, str) or not UUID_RE.fullmatch(id):
             raise LaunchError(400, 'Invalid result identifier.')
-        folder = self.fetch_folder_id(kind, id)
-        directory = self.resolve_directory(folder, id)
-        return self.open_directory(directory)
+        folder = self.fetch_folder_info(kind, id)
+        return self.resolve_directory(folder, id)
+
+    def open_result(self, kind, id):
+        self.open_directory(self.resolve_result(kind, id))
+        return True
 
 
 def make_handler(service):
@@ -215,7 +239,7 @@ def make_handler(service):
             if not self.origin_allowed():
                 self.send_json(403, {'error': 'Origin not allowed.'})
                 return
-            if self.path != '/open':
+            if self.path not in ('/pair', '/open', '/path'):
                 self.send_json(404, {'error': 'Not found.'})
                 return
             if self.headers.get('Access-Control-Request-Method') != 'POST':
@@ -235,13 +259,16 @@ def make_handler(service):
             if not self.origin_allowed():
                 self.send_json(403, {'error': 'Origin not allowed.'})
                 return
-            if self.path != '/open':
+            if self.path not in ('/pair', '/open', '/path'):
                 self.send_json(404, {'error': 'Not found.'})
                 return
-            authorization = self.headers.get('Authorization', '')
-            if not hmac.compare_digest(authorization, f'Bearer {service.token}'):
-                self.send_json(401, {'error': 'Authorization required.'})
-                return
+            pairing = self.path == '/pair'
+            if not pairing:
+                authorization = self.headers.get('Authorization', '')
+                token = authorization[7:] if authorization.startswith('Bearer ') else ''
+                if not service.authorized(token):
+                    self.send_json(401, {'error': 'Authorization required.'})
+                    return
             content_type = self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
             if content_type != 'application/json':
                 self.send_json(415, {'error': 'Expected application/json.'})
@@ -267,15 +294,32 @@ def make_handler(service):
             except (UnicodeDecodeError, json.JSONDecodeError):
                 self.send_json(400, {'error': 'Invalid JSON body.'})
                 return
+            if pairing:
+                if not isinstance(payload, dict) or set(payload) != {'code'}:
+                    self.send_json(400, {'error': 'Expected a pairing code.'})
+                    return
+                try:
+                    token = service.pair(payload.get('code'))
+                except LaunchError as error:
+                    self.send_json(error.status, {'paired': False, 'error': error.message})
+                    return
+                self.send_json(200, {'paired': True, 'token': token, 'expires_in': SESSION_TTL})
+                return
             if not isinstance(payload, dict) or set(payload) != {'kind', 'id'}:
                 self.send_json(400, {'error': 'Expected kind and id.'})
                 return
             try:
-                path = service.open_result(payload.get('kind'), payload.get('id'))
+                if self.path == '/path':
+                    path = service.resolve_result(payload.get('kind'), payload.get('id'))
+                else:
+                    service.open_result(payload.get('kind'), payload.get('id'))
             except LaunchError as error:
                 self.send_json(error.status, {'opened': False, 'error': error.message})
                 return
-            self.send_json(200, {'opened': True, 'path': path})
+            if self.path == '/path':
+                self.send_json(200, {'available': True, 'path': str(path)})
+            else:
+                self.send_json(200, {'opened': True})
 
         def do_GET(self):
             self.send_json(405, {'error': 'Method not allowed.'}, {'Allow': 'POST, OPTIONS'})
@@ -295,18 +339,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True, help='Trusted host path for the separate media directory')
     parser.add_argument('--app', required=True, help='Configured local app origin, e.g. http://127.0.0.1:18492')
-    parser.add_argument('--token', default=os.getenv('LOCAL_FOLDER_TOKEN', ''),
-                        help='Per-session token shared with the local app')
     parser.add_argument('--port', type=int, default=18765, help='Loopback port (default: 18765)')
     parser.add_argument('--opener', default='xdg-open', help='Desktop opener command (default: xdg-open)')
     args = parser.parse_args(argv)
     try:
-        service = FolderService(args.root, args.app, args.token, args.opener)
+        service = FolderService(args.root, args.app, args.opener)
     except ConfigError as error:
         parser.error(str(error))
     server = create_server(service, args.port)
     host, port = server.server_address
     print(f'Folder helper listening on http://{host}:{port}', flush=True)
+    print(f'One-time pairing code (expires in {PAIRING_TTL} seconds): {service.pairing_code}', flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
