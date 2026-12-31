@@ -33,10 +33,11 @@ def summary(job):
 @transaction.atomic
 def snapshot():
     q = RenderQueue.objects.get(pk=1)
-    jobs = Job.objects.filter(status__in=Job.UNFINISHED)
+    jobs = list(rq.ordered(Job.objects.filter(status__in=Job.UNFINISHED)))
     history = Job.objects.exclude(status__in=Job.UNFINISHED).order_by('-finished')[:30]
     return JsonResponse(dict(paused=q.paused, recovered=q.recovered, generation=q.generation,
                              online=bool(q.heartbeat and q.heartbeat > timezone.now() - timedelta(seconds=20)),
+                             order_revision=rq.order_revision(q, rq.waiting(jobs)),
                              jobs=[summary(j) for j in jobs], history=[summary(j) for j in history]))
 
 
@@ -53,6 +54,8 @@ class QueueView(APIView):
                     spec = job.specification
                     digest = rq.fingerprint(sf.source_file(job.source, spec['separator'], spec['args']))
                 rq.control(id, action, digest)
+            elif action == 'reorder':
+                rq.reorder(request.data.get('ids'), request.data.get('order_revision'))
             else:
                 rq.global_action(action, request.data.get('generation'))
         except Job.DoesNotExist:

@@ -5,6 +5,8 @@ import { QueueState, RenderAction, RenderJob } from '../models/Render';
 import { Separator, separatorLabelMap } from '../models/Separator';
 import { SongData } from '../models/SongData';
 
+const canReorder = (job: RenderJob): boolean => job.status === 'Queued' || job.status === 'Paused';
+
 const reasons: Record<string, string> = {
   manual: 'by you',
   interrupted: 'after interruption',
@@ -82,7 +84,7 @@ export class RenderControls extends React.Component<ControlProps, { busy: boolea
     return (
       <div>
         <div className="d-flex flex-wrap align-items-center">
-          <small className="mr-2" title={'Queue position ' + job.sequence}>
+          <small className="mr-2" title={'Render #' + job.sequence}>
             {describe(job)}
           </small>
           {(this.state.busy || job.status === 'Pausing') && <Spinner size="sm" animation="border" />}
@@ -119,6 +121,7 @@ interface Props {
 
 interface State {
   queue?: QueueState;
+  announcement?: string;
   busy: boolean;
   error: string;
 }
@@ -127,6 +130,7 @@ export default class RenderQueue extends React.Component<Props, State> {
   state: State = { busy: false, error: '' };
   timer?: number;
   serial = 0;
+  private dragging?: string;
 
   componentDidMount(): void {
     window.addEventListener(changed, this.reload);
@@ -182,11 +186,84 @@ export default class RenderQueue extends React.Component<Props, State> {
     }
   };
 
+  move = async (id: string, target: string): Promise<void> => {
+    const { queue, busy } = this.state;
+    if (!queue || busy || id === target) {
+      return;
+    }
+    const ids = queue.jobs.filter(canReorder).map(job => job.id);
+    const from = ids.indexOf(id);
+    const to = ids.indexOf(target);
+    if (from < 0 || to < 0) {
+      return;
+    }
+    ids.splice(from, 1);
+    ids.splice(to, 0, id);
+    this.serial++;
+    window.clearTimeout(this.timer);
+    this.setState({ busy: true, error: '', announcement: '' });
+    try {
+      const response = await fetch(RENDER_QUEUE + 'reorder/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, order_revision: queue.order_revision }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || 'Unable to reorder renders.');
+      }
+      this.setState({ queue: result, announcement: 'Render moved to position ' + (to + 1) + '.' });
+    } catch (error) {
+      this.setState({ announcement: String(error) });
+    } finally {
+      this.setState({ busy: false });
+      this.load();
+    }
+  };
+
   row = (job: RenderJob): JSX.Element => {
     const song = this.props.songs?.find(item => item.id === job.source);
+    const waiting = this.state.queue?.jobs.filter(canReorder) || [];
+    const index = waiting.findIndex(item => item.id === job.id);
+    const { busy } = this.state;
     return (
-      <div key={job.id} className="border-top py-2 d-flex flex-wrap justify-content-between align-items-center">
+      <div key={job.id} className="border-top py-2 d-flex flex-wrap justify-content-between align-items-center"
+        onDragOver={event => {
+          if (index >= 0 && this.dragging && !busy) {
+            event.preventDefault();
+          }
+        }}
+        onDrop={event => {
+          if (index >= 0 && this.dragging) {
+            event.preventDefault();
+            void this.move(this.dragging, job.id);
+            this.dragging = undefined;
+          }
+        }}>
         <span>
+          {index >= 0 && (
+            <>
+              <span className="mr-2" title="Drag to reorder" aria-hidden="true" draggable={!busy}
+                onDragStart={event => {
+                  this.dragging = job.id;
+                  event.dataTransfer.setData('text/plain', job.id);
+                  event.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragEnd={() => { this.dragging = undefined; }}>↕</span>
+              {([-1, 1] as const).map(direction => {
+                const label = direction < 0 ? 'Move up' : 'Move down';
+                const neighbor = waiting[index + direction];
+                return (
+                  <Button key={direction} size="sm" variant="outline-secondary" className="mr-1"
+                    aria-label={label + ' render ' + (song?.title || job.sequence)}
+                    aria-disabled={busy || !neighbor} title={label}
+                    onClick={() => { if (!busy && neighbor) void this.move(job.id, neighbor.id); }}>
+                    {direction < 0 ? '↑' : '↓'}
+                  </Button>
+                );
+              })}
+            </>
+          )}
           #{job.sequence} {song?.title}{' '}
           <small>
             {separatorLabelMap[job.separator as Separator] || job.separator} · {job.kind}
@@ -226,6 +303,7 @@ export default class RenderQueue extends React.Component<Props, State> {
         )}
         {!queue.online && <small className="d-block">Waiting for the render worker.</small>}
         {error && <small role="alert">{error}</small>}
+        <small role="status">{this.state.announcement}</small>
         {this.props.songs && (queue.jobs.length > 0 || queue.history.length > 0) && (
           <details className="mt-1">
             <summary>Queue and recent renders</summary>

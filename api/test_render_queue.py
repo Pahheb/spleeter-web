@@ -85,6 +85,43 @@ class QueueTests(TestCase):
         self.assertIsNone(rq.claim(self.worker, *stale))
         self.assertEqual(rq.claim(self.worker, *fresh).id, job.id)
 
+    def test_reorder_preserves_manual_pause_and_recovery(self):
+        a, b, c = self.add(), self.add(), self.add()
+        rq.control(b.id, 'pause')
+        old = rq.reserve(self.worker, 1)
+        before = self.client.get('/api/render-queue/').json()
+        response = self.client.post('/api/render-queue/reorder/', {
+            'order_revision': before['order_revision'], 'ids': [b.id, c.id, a.id],
+        }, content_type='application/json')
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(rq.claim(self.worker, *old))
+        self.assertEqual(rq.reserve(self.worker, 1)[0], str(c.id))
+        self.worker = uuid.uuid4()
+        rq.recover(self.worker, rq.worker_profile())
+        snapshot = self.client.get('/api/render-queue/').json()
+        self.assertEqual([row['id'] for row in snapshot['jobs']], list(map(str, (b.id, c.id, a.id))))
+        self.assertIsNone(rq.reserve(self.worker, 1))
+        self.resume()
+        self.assertEqual(rq.reserve(self.worker, 1)[0], str(c.id))
+        self.assertEqual(Job.objects.get(id=b.id).reason, 'manual')
+
+    def test_reorder_rejects_stale_membership_and_double_submission(self):
+        a, b, c = self.add(), self.add(), self.add()
+        revision = self.client.get('/api/render-queue/').json()['order_revision']
+        active = rq.claim(self.worker, *rq.reserve(self.worker, 1))
+        with self.assertRaises(rq.Conflict):
+            rq.reorder(list(map(str, (c.id, b.id, a.id))), revision)
+        revision = self.client.get('/api/render-queue/').json()['order_revision']
+        rq.reorder(list(map(str, (c.id, b.id))), revision)
+        with self.assertRaises(rq.Conflict):
+            rq.reorder(list(map(str, (b.id, c.id))), revision)
+        revision = self.client.get('/api/render-queue/').json()['order_revision']
+        rq.control(b.id, 'cancel')
+        with self.assertRaises(rq.Conflict):
+            rq.reorder(list(map(str, (b.id, c.id))), revision)
+        a.refresh_from_db()
+        self.assertEqual((a.status, a.attempt), (Job.RUNNING, active.attempt))
+
     def test_device_guard(self):
         from . import tasks, render_worker
         self.assertFalse(rq.uses_accelerator({'env': {'SEPARATION_DEVICE': 'cpu'}}))

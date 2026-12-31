@@ -90,6 +90,58 @@ def exercise(folder):
     assert RenderJob.objects.get().status == RenderJob.CANCELLED
     assert not (rq.root() / str(job.storage)).exists()
     print('Single owner, concurrent controls and checkpoint cleanup passed.')
+    exercise_reorder_races(owner)
+
+
+def exercise_reorder_races(owner):
+    from django.db import connections
+    from api import render_queue as rq
+    from api.models import RenderJob, RenderQueue, SourceTrack, SourceFile, DynamicMix
+    from threading import Barrier
+
+    def add():
+        track = SourceTrack.objects.create(source_file=SourceFile.objects.create())
+        mix = DynamicMix.objects.create(source_track=track, separator='deformer')
+        return rq.enqueue(mix, RenderQueue.objects.get(), 'test')
+
+    def revision():
+        rows = list(rq.ordered(RenderJob.objects.filter(status__in=(RenderJob.QUEUED, RenderJob.PAUSED))))
+        return rq.order_revision(RenderQueue.objects.get(), rows)
+
+    def race(*commands):
+        ready = Barrier(len(commands))
+        def run(command):
+            try:
+                ready.wait()
+                return command()
+            except rq.Conflict:
+                return False
+            finally:
+                connections.close_all()
+        with concurrent.futures.ThreadPoolExecutor(len(commands)) as pool:
+            return list(pool.map(run, commands))
+
+    a, b, c = add(), add(), add()
+    args, original = rq.reserve(owner, 1), revision()
+    moved, claimed = race(lambda: rq.reorder([str(b.id), str(c.id), str(a.id)], original),
+                          lambda: rq.claim(owner, *args))
+    if moved is False:
+        assert claimed.id == a.id
+        rq.finish_attempt(claimed.attempt)
+        a = add()
+    else:
+        assert claimed is None
+        assert rq.reserve(owner, 1)[0] == str(b.id)
+    original = revision()
+    first, second = race(lambda: rq.reorder([str(c.id), str(a.id), str(b.id)], original),
+                         lambda: rq.reorder([str(c.id), str(b.id), str(a.id)], original))
+    assert (first is False) != (second is False)
+    original = revision()
+    race(lambda: rq.reorder([str(a.id), str(b.id), str(c.id)], original),
+         lambda: rq.control(b.id, 'cancel'))
+    assert RenderJob.objects.get(id=b.id).status == RenderJob.CANCELLED
+    assert {job.id for job in RenderJob.objects.filter(status=RenderJob.QUEUED)} == {a.id, c.id}
+    print('Concurrent reorder, cancellation and claim checks passed.')
 
 
 if __name__ == '__main__':

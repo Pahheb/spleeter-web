@@ -108,3 +108,35 @@ control.state.fission.stem_fission_dereverb = { default_quality: 'highest' };
 control.selectFission('stem_fission_dereverb', { quality: 'medium', input: 'isolated' });
 control.resetInference();
 assert.deepStrictEqual(changes[2], { quality: 'highest', input: 'isolated' });
+
+queue.props = { songs: [] };
+queue.state.queue.jobs = [
+  { ...job, id: 'a', sequence: 10 },
+  { ...job, id: 'b', sequence: 11 },
+  { ...job, id: 'c', sequence: 12, status: 'In Progress' },
+];
+const controls = renderToStaticMarkup(queue.render());
+assert.match(controls, /aria-label="Move up render 10"[^>]+aria-disabled="true"/);
+assert.match(controls, /aria-label="Move down render 10"[^>]+aria-disabled="false"/);
+assert.doesNotMatch(controls, /Move up render 12/);
+
+async function checkReorder() {
+  queue.state.queue.order_revision = 'order-token';
+  queue.state.busy = false;
+  queue.setState = change => Object.assign(queue.state, change);
+  let refreshes = 0;
+  queue.load = () => { refreshes++; };
+  window.clearTimeout = () => {};
+  global.fetch = async (path, options) => {
+    assert.strictEqual(path, '/api/render-queue/reorder/');
+    assert.deepStrictEqual(JSON.parse(options.body), { ids: ['b', 'a'], order_revision: 'order-token' });
+    return { ok: false, json: async () => ({ error: 'Queue changed' }) };
+  };
+  await queue.move('a', 'b');
+  assert.match(queue.state.announcement, /Queue changed/);
+  assert.strictEqual(refreshes, 1);
+}
+checkReorder().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

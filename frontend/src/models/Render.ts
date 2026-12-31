@@ -18,6 +18,7 @@ export interface RenderJob {
 }
 export interface QueueState {
   generation: string;
+  order_revision: string;
   recovered: boolean;
   paused: boolean;
   online: boolean;

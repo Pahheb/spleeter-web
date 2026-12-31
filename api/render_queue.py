@@ -10,7 +10,8 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, PositiveBigIntegerField
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from .models import DynamicMix, RenderJob as Job, RenderQueue, TaskStatus
@@ -215,12 +216,46 @@ def control(job_id, action, digest=None):
         job.save()
 
 
+def ordered(jobs):
+    return jobs.annotate(rank=Coalesce('queue_rank', 'sequence', output_field=PositiveBigIntegerField())).order_by('rank', 'sequence')
+
+
+def waiting(jobs):
+    return [job for job in jobs if job.status in (Job.QUEUED, Job.PAUSED)]
+
+
+def order_revision(queue, jobs):
+    state = [(str(job.id), job.rank, job.status) for job in jobs]
+    return hashlib.sha256(repr((queue.generation, state)).encode()).hexdigest()
+
+
+def reorder(ids, revision):
+    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+        raise Conflict('Expected a list of render IDs.')
+    with locked() as queue:
+        jobs = waiting(ordered(Job.objects.filter(status__in=(Job.QUEUED, Job.PAUSED))))
+        if revision != order_revision(queue, jobs):
+            raise Conflict('Queue changed. Refresh before reordering.')
+        by_id = {str(job.id): job for job in jobs}
+        if len(ids) != len(jobs) or set(ids) != by_id.keys():
+            raise Conflict('Reorder must include each queued or paused render once.')
+        moved = []
+        for position, job_id in zip(jobs, ids):
+            job = by_id[job_id]
+            if job.rank != position.rank:
+                job.queue_rank = position.rank
+                moved.append(job)
+        if moved:
+            Job.objects.bulk_update(moved, ['queue_rank'])
+            Job.objects.filter(status=Job.QUEUED, dispatch__isnull=False).update(dispatch=None)
+
+
 def reserve(worker, capacity):
     """At most one unclaimed head. Retry dispatch after loss, using the same token."""
     with locked() as q:
         if not q.heartbeat or q.paused or worker != q.worker or Job.objects.filter(attempt__isnull=False).count() >= capacity:
             return
-        job = Job.objects.filter(status=Job.QUEUED).first()
+        job = ordered(Job.objects.filter(status=Job.QUEUED)).first()
         if job is None:
             return
         if job.dispatch and job.dispatched > timezone.now() - timedelta(seconds=10):
@@ -238,7 +273,7 @@ def claim(worker, job_id, generation, token):
         # A previously paused earlier job can become eligible between reservation and delivery.
         if Job.objects.exclude(attempt=None).count() >= q.profile.get('capacity', 1):
             return
-        job = Job.objects.filter(status=Job.QUEUED).first()
+        job = ordered(Job.objects.filter(status=Job.QUEUED)).first()
         if not job or str(job.id) != job_id or not job.dispatch or str(job.dispatch) != token:
             return
         job.status, job.attempt, job.dispatch = Job.RUNNING, job.dispatch, None

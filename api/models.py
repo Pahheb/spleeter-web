@@ -677,6 +677,7 @@ class RenderJob(models.Model):
     UNFINISHED = (QUEUED, RUNNING, PAUSING, PAUSED)
 
     sequence = models.BigAutoField(primary_key=True)
+    queue_rank = models.PositiveBigIntegerField(null=True)
     id = models.UUIDField(default=uuid.uuid4, unique=True)
     source = models.ForeignKey(SourceTrack, on_delete=models.CASCADE)
     static = models.OneToOneField(StaticMix, null=True, on_delete=models.SET_NULL, related_name='render')
