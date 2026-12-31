@@ -27,6 +27,7 @@ interface State {
   exportRatio: number;
   exporting: boolean;
   showExport: boolean;
+  loadingAll: boolean;
   error?: string;
 }
 
@@ -55,6 +56,7 @@ class MixerPlayer extends React.Component<Props, State> {
     exportRatio: 0,
     exporting: false,
     showExport: false,
+    loadingAll: true,
   };
 
   componentDidMount(): void {
@@ -70,9 +72,7 @@ class MixerPlayer extends React.Component<Props, State> {
         this.setState({ elapsed: Tone.Transport.seconds });
       }
     }, 100);
-    if (!this.native) {
-      void this.loadAll();
-    }
+    void this.loadAll();
   }
 
   componentWillUnmount(): void {
@@ -163,7 +163,11 @@ class MixerPlayer extends React.Component<Props, State> {
       if (!response.ok) {
         throw Error(response.statusText);
       }
-      const buffer = await Tone.getContext().decodeAudioData(await response.arrayBuffer());
+      const bytes = await response.arrayBuffer();
+      if (controller.signal.aborted || this.disposed) {
+        return;
+      }
+      const buffer = await Tone.getContext().decodeAudioData(bytes);
       if (controller.signal.aborted || this.disposed) {
         return;
       }
@@ -192,6 +196,9 @@ class MixerPlayer extends React.Component<Props, State> {
       }
       await this.load(id);
     }
+    if (!this.disposed) {
+      this.setState({ loadingAll: false });
+    }
   };
 
   private toggleLoad = (id: PartId): void => {
@@ -216,7 +223,7 @@ class MixerPlayer extends React.Component<Props, State> {
       this.setState({ playing: false });
       return;
     }
-    if (!this.players.size || this.requests.size) {
+    if (!this.players.size || this.requests.size || this.state.loadingAll) {
       return;
     }
     await Tone.start();
@@ -327,7 +334,7 @@ class MixerPlayer extends React.Component<Props, State> {
   render(): JSX.Element {
     const { data } = this.props;
     const { channels, playing, duration, elapsed, showExport, exporting, exportRatio, error } = this.state;
-    const loading = this.parts.some(id => channels[id].loading);
+    const loading = this.state.loadingAll || this.parts.some(id => channels[id].loading);
     return (
       <div>
         {error && (
@@ -359,29 +366,12 @@ class MixerPlayer extends React.Component<Props, State> {
           secondsElapsed={elapsed}
           durationSeconds={duration}
         />
-        {this.native && (
-          <Alert variant="info" className="mt-3">
-            Load the stems you want to hear. Export includes all unmuted stems, including unloaded ones, and respects
-            solo.
-            <div className="mt-2">
-              <Button size="sm" disabled={playing || loading} onClick={this.loadAll}>
-                Load all stems
-              </Button>
-              <span className="ml-2">
-                About{' '}
-                {duration
-                  ? Math.ceil((duration * Tone.getContext().sampleRate * 96) / 1048576) + ' MiB'
-                  : '1.2 GiB for five minutes'}{' '}
-                of decoded audio.
-              </span>
-            </div>
-          </Alert>
-        )}
+        {loading && <small role="status">Loading stems…</small>}
         {this.parts.map(id => {
           const c = channels[id];
           return (
             <div key={id} className="d-flex align-items-center justify-content-center flex-wrap">
-              {(this.native || (!c.loaded && !c.loading)) && (
+              {!this.state.loadingAll && (this.native || (!c.loaded && !c.loading)) && (
                 <Button size="sm" variant="outline-secondary" className="mr-2" onClick={() => this.toggleLoad(id)}>
                   {c.loading ? 'Cancel' : c.loaded ? 'Unload' : 'Load'}
                 </Button>

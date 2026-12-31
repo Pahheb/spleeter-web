@@ -180,8 +180,73 @@ async function checkBatch() {
   await uploadItems(results, corrected, () => {});
   assert.deepStrictEqual(calls.map(call => [call.key, call.kind]), [['second', 'dynamic'], ['third', 'static']]);
 }
+async function checkMixer() {
+  const Module = require('module');
+  const load = Module._load;
+  const starts = [];
+  let running = 0;
+  let maxRunning = 0;
+  let disposed = 0;
+  const tone = {
+    Transport: { stop() {} },
+    getContext: () => ({ decodeAudioData: async () => ({ duration: 8 }) }),
+    Player: class {
+      volume = {};
+      toDestination() { return this; }
+      sync() { return this; }
+      start(position) { starts.push(position); }
+      unsync() { return this; }
+      dispose() { disposed++; }
+    },
+  };
+  require.extensions['.css'] = () => {};
+  Module._load = function (id, ...args) {
+    return id === 'tone' ? tone : id === '@jeffreyca/ffmpeg' ? {} : load.call(this, id, ...args);
+  };
+  let Mixer;
+  try {
+    Mixer = require('./src/components/Mixer/MixerPlayer').default;
+  } finally {
+    Module._load = load;
+  }
+  window.setInterval = () => 1;
+  window.clearInterval = () => {};
+  global.document = { addEventListener() {}, removeEventListener() {} };
+  const parts = partsFor('deformer', 12);
+  const urls = Object.fromEntries(parts.map(part => [part, '/media/' + part]));
+  const requests = [];
+  global.fetch = async url => {
+    requests.push(url);
+    running++;
+    maxRunning = Math.max(maxRunning, running);
+    await new Promise(resolve => setImmediate(resolve));
+    return { ok: true, arrayBuffer() { running--; return new ArrayBuffer(16); } };
+  };
+  const mixer = new Mixer({ data: { parts, stem_urls: urls } });
+  let loaded;
+  const complete = new Promise(resolve => { loaded = resolve; });
+  mixer.setState = (change, callback) => {
+    Object.assign(mixer.state, typeof change === 'function' ? change(mixer.state) : change);
+    if (callback) callback();
+    if (!mixer.state.loadingAll) loaded();
+  };
+  mixer.componentDidMount();
+  await complete;
+  assert.strictEqual(requests.length, 12);
+  assert.strictEqual(new Set(requests).size, 12);
+  assert.strictEqual(maxRunning, 1);
+  assert.deepStrictEqual(starts, Array(12).fill(0));
+  mixer.componentWillUnmount();
+  assert.strictEqual(disposed, 12);
+}
+
 // The queue command test installs its own fetch stub first.
-setImmediate(() => checkBatch().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-}));
+setImmediate(async () => {
+  try {
+    await checkBatch();
+    await checkMixer();
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+  }
+});

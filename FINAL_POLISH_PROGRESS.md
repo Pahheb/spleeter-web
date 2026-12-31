@@ -19,3 +19,9 @@ Passed the 104-test backend suite (3 optional skips), 16 focused timing/queue te
 Added multi-select, drop and folder input with ordered per-file submission. A durable receipt binds file bytes, filename, mix type and options. Failed validation rolls back only that item. Storage cleanup is limited to the exact newly allocated object. An ambiguous retry keeps the original request and key.
 
 Passed 15 batch and queue backend tests, migration consistency, frontend batch and queue tests, and TypeScript in disposable containers.
+
+## Automatic stems
+
+Enabled the existing sequential Tone.js loading path for 12 stems and removed the separate bulk-load button. The player waits for the automatic pass before starting playback and retains per-stem retry/unload, download and export.
+
+Frontend regression verifies one request per stem, sequential decoding, a shared transport start and disposal. In the isolated preview, Chromium fetched each of 12 stems exactly once. Synthetic impulses aligned at 0.25 seconds, and all 12 sources used the same scheduled start and offset both initially and after seeking to 4 seconds. The 4-stem result also auto-loaded. TypeScript and production build passed.

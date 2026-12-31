@@ -250,7 +250,7 @@ class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
           {!data?.render && (isQueued || isProcessing) && !(isAborted || isDeleted) && (
             <CancelButton disabled={isDeleting} onClick={this.onCancelTaskClick} />
           )}
-          {isDone && !isDeleted && <MixerPlayer data={data} />}
+          {isDone && !isDeleted && <MixerPlayer key={data?.id} data={data} />}
           {(isDone || isError) && !(isAborted || isDeleted) && (
             <DeleteButton className="mt-4" disabled={isDeleting} onClick={this.onDeleteTaskClick} />
           )}
