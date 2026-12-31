@@ -69,8 +69,8 @@ assert.match(queuedMarkup, /Move up/);
 assert.match(queuedMarkup, /Move down/);
 assert.match(queuedMarkup, /Drag to reorder/);
 assert.match(queuedMarkup, /data-reorder-action="handle"/);
-const runningMarkup = renderToStaticMarkup(reorderQueue.row(running, [queued, running], -1));
-assert.doesNotMatch(runningMarkup, /Move up|Move down|Drag to reorder/);
+const runningRowMarkup = renderToStaticMarkup(reorderQueue.row(running, [queued, running], -1));
+assert.doesNotMatch(runningRowMarkup, /Move up|Move down|Drag to reorder/);
 
 (async () => {
   await assert.rejects(sendAction('/api/render-queue/resume/', 'current'), /Queue changed/);

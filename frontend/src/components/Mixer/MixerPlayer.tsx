@@ -1,12 +1,12 @@
 import { createFFmpeg, FFmpeg } from '@jeffreyca/ffmpeg';
 import * as React from 'react';
 import { Alert, Button } from 'react-bootstrap';
-import * as Tone from 'tone';
 import { DynamicMix } from '../../models/DynamicMix';
-import { labels, PartId } from '../../models/PartId';
+import { PartId } from '../../models/PartId';
 import ExportModal from './ExportModal';
 import './MixerPlayer.css';
 import PlayerUI from './PlayerUI';
+import StemPlaybackSession, { sessionKey, stemsForMix } from './playback';
 import VolumeUI from './VolumeUI';
 
 interface Props {
@@ -16,79 +16,164 @@ interface Channel {
   gain: number;
   muted: boolean;
   solo: boolean;
-  loading: boolean;
-  loaded: boolean;
 }
 interface State {
   channels: Record<string, Channel>;
   duration: number;
   elapsed: number;
   playing: boolean;
+  buffering: boolean;
+  ready: boolean;
   exportRatio: number;
   exporting: boolean;
   showExport: boolean;
   error?: string;
+  playbackError?: string;
 }
 
 const muteKeys = '1234567890-=';
 const soloKeys = 'qwertyuiop[]';
 
 class MixerPlayer extends React.Component<Props, State> {
-  private players = new Map<PartId, Tone.Player>();
-  private requests = new Map<PartId, AbortController>();
+  private session?: StemPlaybackSession;
   private exportRequest = new AbortController();
   private ffmpeg?: FFmpeg;
   private disposed = false;
-  private interval?: number;
   private seeking = false;
-  private parts = this.props.data?.parts.filter(p => this.props.data?.stem_urls[p]) ?? [];
-  private native = this.props.data?.parts.length === 12;
+  private parts: PartId[] = [];
 
-  state: State = {
-    channels: this.parts.reduce<Record<string, Channel>>((result, p) => {
-      result[p] = { gain: 1, muted: false, solo: false, loading: false, loaded: false };
+  constructor(props: Props) {
+    super(props);
+    this.parts = stemsForMix(props.data).map(stem => stem.id);
+    this.state = {
+      channels: this.buildChannels(this.parts),
+      duration: 0,
+      elapsed: 0,
+      playing: false,
+      buffering: false,
+      ready: false,
+      exportRatio: 0,
+      exporting: false,
+      showExport: false,
+    };
+  }
+
+  private buildChannels(parts: PartId[]): Record<string, Channel> {
+    return parts.reduce<Record<string, Channel>>((result, part) => {
+      result[part] = { gain: 1, muted: false, solo: false };
       return result;
-    }, {}),
-    duration: 0,
-    elapsed: 0,
-    playing: false,
-    exportRatio: 0,
-    exporting: false,
-    showExport: false,
-  };
+    }, {});
+  }
 
   componentDidMount(): void {
     document.addEventListener('keydown', this.key);
-    this.interval = window.setInterval(() => {
-      if (!this.state.playing || this.seeking) {
-        return;
-      }
-      if (Tone.Transport.seconds >= this.state.duration) {
-        Tone.Transport.stop();
-        this.setState({ playing: false, elapsed: 0 });
-      } else {
-        this.setState({ elapsed: Tone.Transport.seconds });
-      }
-    }, 100);
-    if (!this.native) {
-      void this.loadAll();
+    this.startSession();
+  }
+
+  componentDidUpdate(prevProps: Props): void {
+    if (sessionKey(prevProps.data) !== sessionKey(this.props.data)) {
+      this.switchMix();
     }
   }
 
   componentWillUnmount(): void {
     this.disposed = true;
     document.removeEventListener('keydown', this.key);
-    window.clearInterval(this.interval);
-    Tone.Transport.stop();
-    this.requests.forEach(request => request.abort());
+    this.disposeSession();
     this.exportRequest.abort();
-    this.players.forEach(player => player.unsync().dispose());
-    this.players.clear();
     try {
       this.ffmpeg?.exit();
     } catch {
       /* worker already closed */
     }
+  }
+
+  private disposeSession(): void {
+    this.session?.dispose();
+    this.session = undefined;
+  }
+
+  private startSession(): void {
+    const data = this.props.data;
+    const stems = stemsForMix(data);
+    this.parts = stems.map(stem => stem.id);
+    if (!stems.length) {
+      return;
+    }
+    const session = new StemPlaybackSession(stems, {
+      createMedia: () => {
+        const audio = document.createElement('audio');
+        audio.preload = 'auto';
+        return audio;
+      },
+      onState: state => {
+        if (this.disposed || this.session !== session) {
+          return;
+        }
+        this.applyPlaybackState(state);
+      },
+    });
+    this.session = session;
+    this.applyVolumes();
+  }
+
+  private switchMix(): void {
+    this.disposeSession();
+    this.exportRequest.abort();
+    this.exportRequest = new AbortController();
+    try {
+      this.ffmpeg?.exit();
+    } catch {
+      /* worker already closed */
+    }
+    this.ffmpeg = undefined;
+    this.seeking = false;
+    const parts = stemsForMix(this.props.data).map(stem => stem.id);
+    this.parts = parts;
+    if (this.disposed) {
+      return;
+    }
+    this.setState(
+      {
+        channels: this.buildChannels(parts),
+        duration: 0,
+        elapsed: 0,
+        playing: false,
+        buffering: false,
+        ready: false,
+        exportRatio: 0,
+        exporting: false,
+        showExport: false,
+        error: undefined,
+        playbackError: undefined,
+      },
+      () => {
+        if (!this.disposed) {
+          this.startSession();
+        }
+      }
+    );
+  }
+
+  private applyPlaybackState(state: {
+    duration: number;
+    elapsed: number;
+    playing: boolean;
+    buffering: boolean;
+    ready: boolean;
+    error?: string;
+  }): void {
+    if (this.disposed) {
+      return;
+    }
+    this.setState(previous => ({
+      duration: state.duration,
+      elapsed: this.seeking ? previous.elapsed : state.elapsed,
+      playing: state.playing,
+      buffering: state.buffering,
+      ready: state.ready,
+      playbackError: state.error,
+    }));
   }
 
   private key = (event: KeyboardEvent): void => {
@@ -107,8 +192,8 @@ class MixerPlayer extends React.Component<Props, State> {
       this.mute(mute);
     } else if (solo) {
       this.solo(solo, !event.ctrlKey && !event.metaKey && !event.shiftKey);
-    } else if (key === ' ' && this.players.size) {
-      void this.play();
+    } else if (key === ' ' && this.session) {
+      this.togglePlay();
     } else {
       return;
     }
@@ -126,13 +211,19 @@ class MixerPlayer extends React.Component<Props, State> {
 
   private gain = (id: PartId): number => {
     const channel = this.state.channels[id];
-    const soloed = this.parts.some(p => this.state.channels[p].solo);
+    if (!channel) {
+      return 0;
+    }
+    const soloed = this.parts.some(p => this.state.channels[p]?.solo);
     return channel.muted || (soloed && !channel.solo) ? 0 : channel.gain;
   };
 
   private applyVolumes = (): void => {
-    this.players.forEach((player, id) => {
-      player.volume.value = 20 * Math.log10(this.gain(id));
+    if (!this.session) {
+      return;
+    }
+    this.parts.forEach(id => {
+      this.session?.setGain(id, this.gain(id));
     });
   };
 
@@ -150,81 +241,16 @@ class MixerPlayer extends React.Component<Props, State> {
     }, this.applyVolumes);
   };
 
-  private load = async (id: PartId): Promise<void> => {
-    const url = this.props.data?.stem_urls[id];
-    if (!url || this.disposed || this.requests.has(id) || this.players.has(id)) {
+  private togglePlay = (): void => {
+    const session = this.session;
+    if (!session) {
       return;
     }
-    const controller = new AbortController();
-    this.requests.set(id, controller);
-    this.update(id, { loading: true });
-    try {
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) {
-        throw Error(response.statusText);
-      }
-      const buffer = await Tone.getContext().decodeAudioData(await response.arrayBuffer());
-      if (controller.signal.aborted || this.disposed) {
-        return;
-      }
-      const player = new Tone.Player(buffer).toDestination();
-      player.volume.value = 20 * Math.log10(this.gain(id));
-      this.players.set(id, player);
-      player.sync().start(0);
-      this.update(id, { loaded: true });
-      this.setState({ duration: buffer.duration });
-    } catch {
-      if (!controller.signal.aborted && !this.disposed) {
-        this.setState({ error: 'Could not load ' + labels[id] + '. Check your browser memory and audio format.' });
-      }
-    } finally {
-      if (this.requests.get(id) === controller) {
-        this.requests.delete(id);
-        this.update(id, { loading: false });
-      }
-    }
-  };
-
-  private loadAll = async (): Promise<void> => {
-    for (const id of this.parts) {
-      if (this.disposed) {
-        return;
-      }
-      await this.load(id);
-    }
-  };
-
-  private toggleLoad = (id: PartId): void => {
     if (this.state.playing) {
-      Tone.Transport.pause();
-      this.setState({ playing: false });
+      session.pause();
+    } else {
+      void session.play();
     }
-    if (!this.players.has(id) && !this.requests.has(id)) {
-      void this.load(id);
-      return;
-    }
-    this.requests.get(id)?.abort();
-    this.requests.delete(id);
-    this.players.get(id)?.unsync().dispose();
-    this.players.delete(id);
-    this.update(id, { loaded: false, loading: false });
-  };
-
-  private play = async (): Promise<void> => {
-    if (this.state.playing) {
-      Tone.Transport.pause();
-      this.setState({ playing: false });
-      return;
-    }
-    if (!this.players.size || this.requests.size) {
-      return;
-    }
-    await Tone.start();
-    if (this.disposed) {
-      return;
-    }
-    Tone.Transport.start();
-    this.setState({ playing: true });
   };
 
   private browserMix = async (data: DynamicMix, ext: string): Promise<Blob> => {
@@ -326,22 +352,42 @@ class MixerPlayer extends React.Component<Props, State> {
 
   render(): JSX.Element {
     const { data } = this.props;
-    const { channels, playing, duration, elapsed, showExport, exporting, exportRatio, error } = this.state;
-    const loading = this.parts.some(id => channels[id].loading);
+    const {
+      channels,
+      playing,
+      buffering,
+      ready,
+      duration,
+      elapsed,
+      showExport,
+      exporting,
+      exportRatio,
+      error,
+      playbackError,
+    } = this.state;
+    const displayedError = error || playbackError;
+    const isPlayDisabled = !this.session || !ready;
     return (
       <div>
-        {error && (
-          <Alert variant="danger" dismissible onClose={() => this.setState({ error: undefined })}>
-            {error}
+        {displayedError && (
+          <Alert
+            variant="danger"
+            dismissible
+            onClose={() => {
+              this.session?.clearError();
+              this.setState({ error: undefined, playbackError: undefined });
+            }}>
+            {displayedError}
           </Alert>
         )}
+        {buffering && <Alert variant="secondary">Buffering audio…</Alert>}
         <PlayerUI
           isExportDisabled={exporting || !this.parts.length}
           isExportInitializing={false}
-          isPlayDisabled={!this.players.size || loading}
+          isPlayDisabled={isPlayDisabled}
           isPlaying={playing}
           onExportClick={() => this.setState({ showExport: true })}
-          onPlayClick={this.play}
+          onPlayClick={this.togglePlay}
           onBeforeSeek={() => {
             this.seeking = true;
           }}
@@ -351,41 +397,18 @@ class MixerPlayer extends React.Component<Props, State> {
             }
           }}
           onAfterSeek={seconds => {
-            if (typeof seconds === 'number') {
-              Tone.Transport.seconds = seconds;
-            }
             this.seeking = false;
+            if (typeof seconds === 'number') {
+              this.session?.seek(seconds);
+            }
           }}
           secondsElapsed={elapsed}
           durationSeconds={duration}
         />
-        {this.native && (
-          <Alert variant="info" className="mt-3">
-            Load the stems you want to hear. Export includes all unmuted stems, including unloaded ones, and respects
-            solo.
-            <div className="mt-2">
-              <Button size="sm" disabled={playing || loading} onClick={this.loadAll}>
-                Load all stems
-              </Button>
-              <span className="ml-2">
-                About{' '}
-                {duration
-                  ? Math.ceil((duration * Tone.getContext().sampleRate * 96) / 1048576) + ' MiB'
-                  : '1.2 GiB for five minutes'}{' '}
-                of decoded audio.
-              </span>
-            </div>
-          </Alert>
-        )}
         {this.parts.map(id => {
           const c = channels[id];
           return (
             <div key={id} className="d-flex align-items-center justify-content-center flex-wrap">
-              {(this.native || (!c.loaded && !c.loading)) && (
-                <Button size="sm" variant="outline-secondary" className="mr-2" onClick={() => this.toggleLoad(id)}>
-                  {c.loading ? 'Cancel' : c.loaded ? 'Unload' : 'Load'}
-                </Button>
-              )}
               <VolumeUI
                 id={id}
                 url={data?.stem_urls[id]}

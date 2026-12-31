@@ -47,7 +47,7 @@ Validation:
 - [x] Deterministic multi-file/folder picker and shared mix controls (`BatchUpload`, shared `SeparatorFormGroup`/`FissionForm`)
 - [x] Sequential submit, summary and retry failures
 - [x] Tests (`api/test_batch.py`, `frontend/test-batch-upload.js`, FissionForm batch case)
-- [x] Commit
+- [x] Commit `8788ccf`
 
 Validation:
 - `manage.py check` and `makemigrations --check --dry-run`: pass.
@@ -57,11 +57,17 @@ Validation:
 
 ## Milestone 4 — Automatic stem loading
 
-- [ ] Automatic playback session keyed by mix and stem set
-- [ ] Synchronized scheduling, seeking, buffering and disposal
-- [ ] Synthetic impulse alignment tests including 12 stems
-- [ ] Remove manual Load all stems path after validation
-- [ ] Commit
+- [x] Automatic playback session keyed by mix and stem set (`Mixer/playback.ts`, `MixerPlayer.tsx`)
+- [x] Synchronized scheduling, seeking, buffering and disposal (range-backed HTML media elements, shared clock, drift nudges/hard resync, buffering pause/resume)
+- [x] Synthetic impulse alignment tests including 12 stems (`frontend/test-playback.js`)
+- [x] Remove manual Load all stems path after validation
+- [x] Commit
+
+Validation:
+- `node test-render-queue.js`, `node test-batch-upload.js`, `node test-playback.js`: pass (using the frontend image with `--entrypoint sh`).
+- `npm run build`: pass.
+- Fixed the duplicate `runningMarkup` test variable that prevented the render-queue test from parsing when run directly.
+- `docs/automatic-stem-playback.md` documents streaming, alignment, buffering and disposal behavior.
 
 ## Milestone 5 — Secure local file explorer integration
 
