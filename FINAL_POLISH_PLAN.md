@@ -14,8 +14,8 @@ only `feature/final-polish`, no upstream pull request and no production deployme
 | 1. Persistent queue reordering | Done | `60ecb88` |
 | 2. Active elapsed time and ETA | Done | `41159ac` |
 | 3. Batch song and folder submission | Done | `8788ccf` |
-| 4. Automatic stem loading | Done | current milestone commit |
-| 5. Secure local file explorer integration | Planned | pending |
+| 4. Automatic stem loading | Done | `41e13fc` |
+| 5. Secure local file explorer integration | Done | current milestone commit |
 | 6. Regression validation and handoff | Planned | pending |
 
 ## Architecture decisions as implemented

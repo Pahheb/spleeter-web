@@ -16,17 +16,22 @@ Completed commits:
 - `8788ccf` — Milestone 3: batch upload/folder mode, durable per-item
   idempotency (`0020_batch_submission`), atomic rollback/cleanup, shared mix
   controls, sequential submission and retry summary; see `docs/batch-upload.md`.
-- Milestone 4 (current commit): automatic synchronized stem playback session
+- `41e13fc` — Milestone 4: automatic synchronized stem playback session
   keyed by mix/stem URLs, range-backed streaming media with bounded buffering,
   seek/buffering group handling, disposal and 12-stem impulse alignment tests;
   removed the manual Load all stems UI; see `docs/automatic-stem-playback.md`.
+- Milestone 5 (current commit): local folder eligibility endpoint, opt-in
+  authenticated loopback helper with strict origin/path/symlink checks, compact
+  folder action with Copy Folder Path fallback and stub-opener/security tests;
+  see `docs/local-folder.md`.
 
 ## How to continue
 
 1. Read `FINAL_POLISH_PLAN.md` and `FINAL_POLISH_PROGRESS.md`.
-2. Continue with milestone 5 in the plan: secure local file explorer integration
-   (folder eligibility endpoint, authenticated loopback helper, strict path and
-   origin validation, Copy Folder Path fallback, stub-opener and security tests).
+2. Continue with milestone 6 in the plan: fresh isolated preview, full regression
+   suite, verify the real local folder helper flow with a stub opener and a
+   disposable result, update handoff and push only `feature/final-polish` to
+   `origin`.
 3. Preserve manual queue activation after recovery, pause reasons, existing
    separator/cache/checkpoint behavior and all unrelated code.
 4. Finish with the fresh isolated preview, full regression suite and push only
@@ -39,9 +44,9 @@ Completed commits:
   python3.11`.
 - Frontend image: `spleeter-local/frontend:quality-v2` with `--entrypoint sh`
   mounting `frontend/src`, `frontend/test-render-queue.js`,
-  `frontend/test-batch-upload.js` and `frontend/test-playback.js`; run
-  `node test-render-queue.js && node test-batch-upload.js && node
-  test-playback.js && npm run build`. Use `--entrypoint sh` so the image's
+  `frontend/test-batch-upload.js`, `frontend/test-playback.js` and
+  `frontend/test-folder-action.js`; run all `node test-*.js` then `npm run
+  build`. Use `--entrypoint sh` so the image's
   default build entrypoint does not hide the test exit status.
 
 ## Known limitations / blockers

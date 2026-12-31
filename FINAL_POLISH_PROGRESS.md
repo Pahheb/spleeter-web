@@ -71,11 +71,18 @@ Validation:
 
 ## Milestone 5 — Secure local file explorer integration
 
-- [ ] Folder eligibility endpoint and local mapping
-- [ ] Authenticated loopback helper with strict path/origin validation
-- [ ] Compact folder action with Copy Folder Path fallback
-- [ ] Security and stub-opener tests
-- [ ] Commit
+- [x] Folder eligibility endpoint and local mapping (`api/local_folder.py`, `GET /api/local-folder/`, `GET /api/local-folder/<kind>/<id>/`)
+- [x] Authenticated loopback helper with strict path/origin validation (`scripts/folder_helper.py`)
+- [x] Compact folder action with Copy Folder Path fallback (`FolderAction.tsx`, completed mix rows and mixer)
+- [x] Security and stub-opener tests (`api/test_local_folder.py`, `scripts/test_folder_helper.py`, `frontend/test-folder-action.js`)
+- [x] Commit
+
+Validation:
+- `manage.py check` and `makemigrations --check --dry-run`: pass (only existing staticfiles warning).
+- `manage.py test api.test_local_folder api.test_batch api.test_timing api.test_render_queue api.test_queue_reorder`: 35 tests pass.
+- `python3.11 -m unittest scripts.test_folder_helper scripts.test_quality_campaign`: 11 tests pass.
+- `node test-folder-action.js`, `node test-render-queue.js`, `node test-batch-upload.js`, `node test-playback.js` and `npm run build`: pass.
+- `docs/local-folder.md` documents opt-in configuration, helper security checks, fallback and tests.
 
 ## Milestone 6 — Regression validation and handoff
 

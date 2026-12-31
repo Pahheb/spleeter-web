@@ -4,6 +4,7 @@ import { Alert, Badge, Container, Row, Spinner } from 'react-bootstrap';
 import { RouteComponentProps } from 'react-router';
 import { DynamicMix } from '../../models/DynamicMix';
 import { getMixModelPresentation } from '../../models/Separator';
+import FolderAction from '../FolderAction';
 import RenderQueue, { RenderControls } from '../RenderQueue';
 import PlainNavBar from '../Nav/PlainNavBar';
 import CancelButton from './CancelButton';
@@ -237,6 +238,7 @@ class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
               <h5 className="mt-1">
                 <Badge variant="dark">{model.label}</Badge>
                 {extraBadges}
+                {isDone && !isDeleted && <FolderAction kind="dynamic" id={data.id} className="ml-2 align-middle" />}
               </h5>
             </div>
           ) : null}

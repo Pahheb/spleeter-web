@@ -15,7 +15,7 @@ from django.views.decorators.cache import cache_page
 from rest_framework import generics, viewsets
 from rest_framework.views import APIView
 
-from . import recovery, render_queue as rq
+from . import local_folder, recovery, render_queue as rq
 from .celery import app
 from .models import *
 from .serializers import *
@@ -504,6 +504,42 @@ class BatchSubmissionView(APIView):
         except Exception:
             _cleanup_source_file(saved_file)
             raise
+
+
+class LocalFolderConfigView(APIView):
+    """Return opt-in local folder helper settings when this deployment supports it."""
+    def get(self, request):
+        config = local_folder.local_folder_config()
+        if not config:
+            return JsonResponse({'available': False})
+        return JsonResponse({
+            'available': True,
+            'helper_url': config['helper_url'],
+            'token': config['token'],
+        })
+
+
+class LocalFolderView(APIView):
+    """Resolve eligibility and host path for one completed mix."""
+    def get(self, request, kind, id):
+        config = local_folder.local_folder_config()
+        if not config:
+            return JsonResponse({'available': False, 'error': 'Local folder actions are unavailable.'}, status=404)
+        if kind == 'static':
+            queryset = StaticMix.objects.all()
+        elif kind == 'dynamic':
+            queryset = DynamicMix.objects.prefetch_related('additional_stems')
+        else:
+            return JsonResponse({'available': False, 'error': 'Unknown result type.'}, status=404)
+        try:
+            mix = queryset.get(pk=id)
+        except (StaticMix.DoesNotExist, DynamicMix.DoesNotExist):
+            return JsonResponse({'available': False, 'error': 'Result not found.'}, status=404)
+        try:
+            info = local_folder.folder_info(mix, kind, config=config)
+        except local_folder.Ineligible as error:
+            return JsonResponse({'available': False, 'error': str(error)}, status=409)
+        return JsonResponse(info)
 
 
 class RecoveryScanView(APIView):

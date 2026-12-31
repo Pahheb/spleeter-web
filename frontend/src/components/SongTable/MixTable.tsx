@@ -13,6 +13,7 @@ import DeleteDynamicMixButton from './Button/DeleteDynamicMixButton';
 import DeleteStaticMixButton from './Button/DeleteStaticMixButton';
 import PausePlayButton from './Button/PausePlayButton';
 import PlayMixButton from './Button/PlayMixButton';
+import FolderAction from '../FolderAction';
 import { RenderControls } from '../RenderQueue';
 import StatusIcon from './StatusIcon';
 import './MixTable.css';
@@ -189,6 +190,7 @@ const actionFormatter: ColumnFormatter<MixItem> = (cell, row, rowIndex, formatEx
             <Download />
           </Button>
         )}
+        {mix.status === 'Done' && <FolderAction kind="static" id={mix.id} className="ml-2" />}
         <DeleteStaticMixButton onClick={onDeleteStaticMixClick} mix={mix} />
       </div>
     );
@@ -198,9 +200,12 @@ const actionFormatter: ColumnFormatter<MixItem> = (cell, row, rowIndex, formatEx
       <div className="d-flex align-items-center justify-content-end">
         {job?.status === 'Failed' && <RenderControls job={job} />}
         {mix.status === 'Done' && (
-          <Button variant="success" href={'/api/mix/dynamic/' + mix.id + '/stems.zip'} title="Download all stems">
-            ZIP
-          </Button>
+          <>
+            <Button variant="success" href={'/api/mix/dynamic/' + mix.id + '/stems.zip'} title="Download all stems">
+              ZIP
+            </Button>
+            <FolderAction kind="dynamic" id={mix.id} className="ml-2" />
+          </>
         )}
         <DeleteDynamicMixButton onClick={onDeleteDynamicMixClick} mix={mix} />
       </div>
@@ -319,7 +324,7 @@ class MixTable extends React.Component<Props> {
           onDeleteStaticMixClick: onDeleteStaticMixClick,
         },
         style: () => {
-          return { maxWidth: '130px', paddingRight: 28 };
+          return { minWidth: '190px', maxWidth: '320px', paddingRight: 28 };
         },
       },
     ];
