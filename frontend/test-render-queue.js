@@ -240,11 +240,53 @@ async function checkMixer() {
   assert.strictEqual(disposed, 12);
 }
 
+async function checkFolderSession() {
+  const { initializeFolderSession, hasFolderSession, folderRequest } =
+    require('./src/components/localFolderSession');
+  const storage = new Map();
+  const events = {};
+  window.location = { protocol: 'https:', hostname: 'example.test', hash: '#local-folders=43210.' + 'x'.repeat(43) };
+  window.history = { replaceState() { window.location.hash = ''; } };
+  window.sessionStorage = { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) };
+  window.addEventListener = (name, action) => { events[name] = action; };
+  window.setTimeout = () => 1;
+  initializeFolderSession();
+  assert.strictEqual(hasFolderSession(), false);
+  assert.strictEqual(window.location.hash, '');
+  assert.strictEqual(storage.size, 0);
+
+  const first = 'a'.repeat(43);
+  const second = 'b'.repeat(43);
+  window.location = { protocol: 'http:', hostname: '127.0.0.1', hash: '#local-folders=43210.' + first };
+  initializeFolderSession();
+  assert.strictEqual(hasFolderSession(), true);
+  assert.strictEqual(window.location.hash, '');
+  let rejectOld;
+  global.fetch = (url, request) => {
+    assert.strictEqual(url, 'http://127.0.0.1:43210/result');
+    assert.strictEqual(request.headers.Authorization, 'Bearer ' + first);
+    return new Promise(resolve => { rejectOld = resolve; });
+  };
+  const stale = folderRequest('static', 'item', 'open');
+  window.location.hash = '#local-folders=43211.' + second;
+  events.hashchange();
+  rejectOld({ ok: false, json: async () => ({ error: 'expired' }) });
+  assert.strictEqual(await stale, undefined);
+  global.fetch = async (url, request) => {
+    assert.strictEqual(url, 'http://127.0.0.1:43211/result');
+    assert.strictEqual(request.headers.Authorization, 'Bearer ' + second);
+    assert.deepStrictEqual(JSON.parse(request.body), { kind: 'dynamic', id: 'item', action: 'copy' });
+    return { ok: true, json: async () => ({ path: '/test/result', opened: null }) };
+  };
+  assert.deepStrictEqual(await folderRequest('dynamic', 'item', 'copy'), { path: '/test/result', opened: null });
+}
+
 // The queue command test installs its own fetch stub first.
 setImmediate(async () => {
   try {
     await checkBatch();
     await checkMixer();
+    await checkFolderSession();
   } catch (error) {
     console.error(error);
     process.exitCode = 1;

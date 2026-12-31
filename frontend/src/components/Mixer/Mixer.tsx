@@ -5,6 +5,7 @@ import { RouteComponentProps } from 'react-router';
 import { DynamicMix } from '../../models/DynamicMix';
 import { getMixModelPresentation } from '../../models/Separator';
 import RenderQueue, { RenderControls } from '../RenderQueue';
+import ResultFolderButton from '../ResultFolderButton';
 import PlainNavBar from '../Nav/PlainNavBar';
 import CancelButton from './CancelButton';
 import CancelTaskModal from './CancelTaskModal';
@@ -251,6 +252,7 @@ class Mixer extends React.Component<RouteComponentProps<MatchParams>, State> {
             <CancelButton disabled={isDeleting} onClick={this.onCancelTaskClick} />
           )}
           {isDone && !isDeleted && <MixerPlayer key={data?.id} data={data} />}
+          {isDone && !isDeleted && data && <ResultFolderButton key={data.id} kind="dynamic" id={data.id} />}
           {(isDone || isError) && !(isAborted || isDeleted) && (
             <DeleteButton className="mt-4" disabled={isDeleting} onClick={this.onDeleteTaskClick} />
           )}

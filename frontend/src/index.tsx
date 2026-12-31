@@ -1,12 +1,15 @@
 import * as React from 'react';
 import * as ReactDOM from 'react-dom';
 import { BrowserRouter as Router, Route, Switch } from 'react-router-dom';
+import { initializeFolderSession } from './components/localFolderSession';
 import Home from './components/Home/Home';
 import Mixer from './components/Mixer/Mixer';
 import NotFound from './components/NotFound';
 import Recovery from './components/Recovery/Recovery';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import 'bootstrap/dist/js/bootstrap.bundle.min';
+
+initializeFolderSession();
 
 const routing = (
   <Router>

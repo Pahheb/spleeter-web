@@ -25,3 +25,13 @@ Passed 15 batch and queue backend tests, migration consistency, frontend batch a
 Enabled the existing sequential Tone.js loading path for 12 stems and removed the separate bulk-load button. The player waits for the automatic pass before starting playback and retains per-stem retry/unload, download and export.
 
 Frontend regression verifies one request per stem, sequential decoding, a shared transport start and disposal. In the isolated preview, Chromium fetched each of 12 stems exactly once. Synthetic impulses aligned at 0.25 seconds, and all 12 sources used the same scheduled start and offset both initially and after seeking to 4 seconds. The 4-stem result also auto-loaded. TypeScript and production build passed.
+
+## Local folder action
+
+Added an optional desktop-user bridge on IPv4 loopback. The app supplies only separation-relative metadata for completed local files. The bridge checks app origin, Host and session token, walks trusted directories without following symlinks, and opens the exact verified result with one fixed xdg-open argument.
+
+Passed four backend folder tests and frontend stale-session coverage. In the isolated preview, Chromium paired with the real bridge, opened the exact synthetic result in Dolphin, and showed the exact path when clipboard permission was denied. A browser batch skipped an unsupported file, continued past malformed audio, and queued both valid files in order with the queue paused. The up button persisted the new order.
+
+## Final regression
+
+Django checks and migration consistency passed. The full backend suite ran 112 tests with 3 optional skips. Queue races, all six crash boundaries, baseline checkpoint and native-cache reuse, and two quality-campaign tests passed. Frontend regressions, TypeScript, and the production build passed. No heavy GPU benchmarks were run.

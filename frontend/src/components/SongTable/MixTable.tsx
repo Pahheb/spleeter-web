@@ -14,6 +14,7 @@ import DeleteStaticMixButton from './Button/DeleteStaticMixButton';
 import PausePlayButton from './Button/PausePlayButton';
 import PlayMixButton from './Button/PlayMixButton';
 import { RenderControls } from '../RenderQueue';
+import ResultFolderButton from '../ResultFolderButton';
 import StatusIcon from './StatusIcon';
 import './MixTable.css';
 
@@ -189,6 +190,7 @@ const actionFormatter: ColumnFormatter<MixItem> = (cell, row, rowIndex, formatEx
             <Download />
           </Button>
         )}
+        {mix.status === 'Done' && url && <ResultFolderButton kind="static" id={mix.id} />}
         <DeleteStaticMixButton onClick={onDeleteStaticMixClick} mix={mix} />
       </div>
     );
@@ -202,6 +204,7 @@ const actionFormatter: ColumnFormatter<MixItem> = (cell, row, rowIndex, formatEx
             ZIP
           </Button>
         )}
+        {mix.status === 'Done' && <ResultFolderButton kind="dynamic" id={mix.id} />}
         <DeleteDynamicMixButton onClick={onDeleteDynamicMixClick} mix={mix} />
       </div>
     );
