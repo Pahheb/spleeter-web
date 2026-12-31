@@ -35,3 +35,5 @@ Passed four backend folder tests and frontend stale-session coverage. In the iso
 ## Final regression
 
 Django checks and migration consistency passed. The full backend suite ran 112 tests with 3 optional skips. Queue races, all six crash boundaries, baseline checkpoint and native-cache reuse, and two quality-campaign tests passed. Frontend regressions, TypeScript, and the production build passed. No heavy GPU benchmarks were run.
+
+Final cleanup combined elapsed and progress persistence into one checkpoint row update. The full backend suite, crash and race script, baseline artifact upgrade, and quality campaign tests passed again.

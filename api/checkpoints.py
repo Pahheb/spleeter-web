@@ -238,16 +238,18 @@ class Checkpoint:
         tail = self.write(result, counter, frontier - origin, end - origin)
         rq.sync_directory(self.folder)
         fault('directory-sync')
+        from . import render_timing
         with rq.locked():
-            if not Job.objects.filter(pk=job.pk, attempt=self.attempt, status__in=Job.ACTIVE,
-                                      committed=job.committed).update(committed=next_window, updated=timezone.now()):
+            current = Job.objects.filter(pk=job.pk, attempt=self.attempt, status__in=Job.ACTIVE,
+                                         committed=job.committed).first()
+            if current is None:
                 raise rq.Interrupted()
+            render_timing.sample(current, committed=next_window)
+            current.committed = next_window
+            current.updated = timezone.now()
+            current.save(update_fields=['committed', 'updated', 'active_ms', 'timing'])
             job.batches.create(next_window=next_window, frontier=frontier, end=end,
                                prefix=prefix, tail=tail, state=self.state)
-            from . import render_timing
-            current = Job.objects.get(pk=job.pk)
-            render_timing.sample(current, committed=next_window)
-            current.save(update_fields=['active_ms', 'timing'])
             fault('manifest')
         fault('committed')
         job.committed = next_window
