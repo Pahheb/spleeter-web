@@ -139,3 +139,15 @@ Validation:
   HTTP/media/helper integration checks.
 - Local folder launch is implemented only for the opt-in Arch Linux desktop
   helper path; cloud/remote deployments hide the action.
+
+## Independent review remediation
+
+- [x] High — checkpoint/cache identity: exact timing-only adapter revisions are
+  canonicalized to the validated base digests; non-matching files, changed
+  weights and geometry still invalidate reuse. Added exact-revision, cache-hit
+  and changed-weight regression tests in commit `1fa2205`.
+- [x] High — abandoned render timing: coordinator recovery freezes only the
+  durable elapsed high-water mark, cooperative finalization now happens under
+  the queue lock, and API timing projections no longer extrapolate a possibly
+  stale worker clock. Added abandoned-pool-loss, stale-read and reset-clock
+  coverage in this change.

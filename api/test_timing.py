@@ -123,6 +123,33 @@ class TimingTests(TestCase):
         self.assertEqual(timing.estimate(recovered)['elapsed_ms'], 7000)
         self.assertGreater(old_clock.value, self.clock.value - 100)
 
+    def test_abandoned_attempt_freezes_at_last_durable_elapsed_sample(self):
+        job = self.add()
+        active = rq.claim(self.worker, *rq.reserve(self.worker, 1))
+        self.clock.advance(5)
+        timing.touch(active.attempt)
+        self.assertEqual(Job.objects.get(pk=job.pk).elapsed_ms, 5000)
+
+        # A stale API read must not extrapolate the old worker's monotonic anchor.
+        self.clock.advance(90)
+        stale = Job.objects.get(pk=job.pk)
+        self.assertEqual(timing.estimate(stale)['elapsed_ms'], 5000)
+
+        # Coordinator reconciliation takes the abandoned attempt lock and only
+        # has the durable high-water mark available.
+        rq.finish_attempt(active.attempt, interrupted=True)
+        paused = Job.objects.get(pk=job.pk)
+        self.assertEqual(paused.status, Job.PAUSED)
+        self.assertEqual(paused.elapsed_ms, 5000)
+        self.assertEqual(paused.timing['elapsed_ms'], 5000)
+        self.assertIsNone(paused.timing['anchor'])
+
+        # A reboot may reset CLOCK_MONOTONIC; a persisted stale anchor is not
+        # used by API projection or carried into the recovered state.
+        with patch('api.timing.now', return_value=1.0):
+            estimate = timing.estimate(paused)
+        self.assertEqual(estimate['elapsed_ms'], 5000)
+
     def test_cache_full_and_partial_estimator_evidence(self):
         job = self.add('stem_fission_large')
         attempt = uuid.uuid4()
@@ -146,7 +173,7 @@ class TimingTests(TestCase):
         with patch('api.timing.now', return_value=7.0):
             estimate = timing.estimate(job)
         self.assertEqual(estimate['eta_state'], 'calculating')
-        self.assertEqual(estimate['elapsed_ms'], 7000)
+        self.assertEqual(estimate['elapsed_ms'], 6000)
 
         # Encoding progress provides its own smoothed estimate.
         full = dict(attempt=str(attempt), anchor=11.0, base_ms=11000, stage='encoding',
@@ -192,7 +219,7 @@ class TimingTests(TestCase):
             estimate = timing.estimate(demucs)
         self.assertEqual(estimate['eta_state'], 'calculating')
         self.assertIsNone(estimate['eta_seconds'])
-        self.assertGreaterEqual(estimate['elapsed_ms'], 5000)
+        self.assertEqual(estimate['elapsed_ms'], 4000)
 
         legacy = self.add()
         legacy.status = Job.QUEUED

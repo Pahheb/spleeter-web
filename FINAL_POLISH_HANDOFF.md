@@ -73,6 +73,15 @@ Completed feature commits:
   `18582/18583` with helper data under the dedicated preview root. Stop only
   the `spleeter-final-polish` Compose project when no longer needed.
 
+## Independent review follow-up
+
+The review-confirmed checkpoint identity regression is fixed in commit
+`1fa2205`, with compatibility limited to the exact timing-only adapter hashes
+and tests for changed weights. Abandoned render time now freezes at the last
+durable sample, cooperative completion is finalized while holding the queue
+lock, and stale API reads do not extrapolate an unverified monotonic anchor;
+the targeted timing/queue suite passes (16 tests).
+
 ## Validation environment
 
 - Backend image: `spleeter-local/backend:quality-v2` with the worktree mounted

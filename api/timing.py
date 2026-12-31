@@ -278,6 +278,31 @@ def freeze(job, stage_name):
     job.timing = state
 
 
+def finish_locked(job, *, stage_name='paused', persisted_only=False):
+    """Finalize an attempt while its caller holds the render-queue lock."""
+    attempt = job.attempt
+    state = dict(job.timing or {})
+    if not attempt or state.get('attempt') != str(attempt) or state.get('finalized'):
+        return
+    if persisted_only:
+        elapsed = max(int(job.elapsed_ms or 0), int(state.get('elapsed_ms') or 0))
+    else:
+        elapsed = _elapsed(job, state)
+    previous = state.get('stage')
+    if previous in STAGES:
+        durations = dict(state.get('stage_ms') or {})
+        counts = dict(state.get('stage_count') or {})
+        durations[previous] = int(durations.get(previous, 0)) + max(
+            0, int(elapsed) - int(state.get('stage_entered_ms') or 0))
+        counts[previous] = int(counts.get(previous, 0)) + 1
+        state['stage_ms'] = durations
+        state['stage_count'] = counts
+    state.update(stage=stage_name, finalized=True, anchor=None,
+                 base_ms=int(elapsed), elapsed_ms=int(elapsed))
+    job.elapsed_ms = max(int(job.elapsed_ms or 0), int(elapsed))
+    job.timing = state
+
+
 def finish(attempt, *, stage_name='completed', final_status=None):
     """Freeze elapsed time, including a cooperative pause's final interval."""
     if not attempt:
@@ -337,8 +362,6 @@ def estimate(job, state=None, elapsed_ms=None):
     state = state if state is not None else dict(job.timing or {})
     if elapsed_ms is None:
         elapsed_ms = int(job.elapsed_ms or 0)
-        if state.get('attempt') == str(job.attempt) and job.status in Job.ACTIVE:
-            elapsed_ms = _elapsed(job, state)
     elapsed_ms = int(elapsed_ms or 0)
     active_attempt = bool(state.get('attempt') == str(job.attempt) and job.attempt is not None)
     active = active_attempt and job.status in Job.ACTIVE

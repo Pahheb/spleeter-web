@@ -290,12 +290,14 @@ def claim(worker, job_id, generation, token):
 
 
 def finish_attempt(attempt, error=None, interrupted=False):
-    timing.finish(attempt, stage_name='paused')
     with locked() as q:
         job = Job.objects.filter(attempt=attempt).first()
         if not job:
             return
+        if job.status in Job.ACTIVE:
+            timing.finish_locked(job, stage_name='paused', persisted_only=interrupted)
         if interrupted and job.status != Job.CANCELLED:
+            job.save(update_fields=['elapsed_ms', 'timing'])
             suspend(q, 'interrupted')
             job.refresh_from_db()
         job.attempt = None
