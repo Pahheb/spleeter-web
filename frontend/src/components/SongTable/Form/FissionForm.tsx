@@ -75,7 +75,9 @@ export default class FissionForm extends React.Component<Props> {
                 <option value="isolated">Uploaded files contain only isolated vocals</option>
               ) : (
                 <>
-                  {!track.is_youtube && <option value="isolated">Uploaded recording contains only vocals</option>}
+                  {track && !track.is_youtube && (
+                    <option value="isolated">Uploaded recording contains only vocals</option>
+                  )}
                   {inputs.map((input, i) => (
                     <option key={input.id} value={input.id}>
                       {i + 1}. {input.label}

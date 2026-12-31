@@ -440,7 +440,7 @@ export default class RenderQueue extends React.Component<Props, State> {
           <details className="mt-1">
             <summary>Queue and recent renders</summary>
             {queue.jobs.map(job => this.row(job, reorderable, reorderable.findIndex(item => item.id === job.id)))}
-            {queue.history.map(job => this.row(job))}
+            {queue.history.map(job => this.row(job, reorderable))}
           </details>
         )}
       </section>

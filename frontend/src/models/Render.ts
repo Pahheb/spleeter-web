@@ -2,7 +2,7 @@ export type RenderAction = 'pause' | 'resume' | 'cancel' | 'restart';
 export interface RenderTiming {
   elapsed_ms: number;
   eta_seconds: number | null;
-  eta_state: 'estimated' | 'calculating' | 'unavailable' | 'complete';
+  eta_state: 'estimated' | 'stage_estimated' | 'calculating' | 'unavailable' | 'complete';
   stage: string;
   progress_fraction?: number | null;
 }
