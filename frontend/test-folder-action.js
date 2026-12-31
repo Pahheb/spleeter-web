@@ -12,7 +12,7 @@ require.extensions['.tsx'] = (module, filename) => {
 require.extensions['.ts'] = require.extensions['.tsx'];
 const {
   normalizeFolderConfig, normalizeFolderInfo, loadFolderTarget, pairFolderHelper, launchFolder, resolveFolderPath,
-  copyFolderPath, FolderActionView,
+  copyFolderPath, rememberFolderSession, forgetFolderSession, folderSessionToken, FolderActionView,
 } = require('./src/components/FolderAction');
 const FolderAction = require('./src/components/FolderAction').default;
 
@@ -23,6 +23,11 @@ const FolderAction = require('./src/components/FolderAction').default;
   assert.strictEqual(normalizeFolderConfig({ available: false }), null);
   assert.strictEqual(normalizeFolderConfig({ available: true, helper_url: '' }), null);
   assert.strictEqual(normalizeFolderConfig(null), null);
+  forgetFolderSession('http://127.0.0.1:18765');
+  rememberFolderSession('http://127.0.0.1:18765/', 'shared-session');
+  assert.strictEqual(folderSessionToken('http://127.0.0.1:18765'), 'shared-session');
+  forgetFolderSession('http://127.0.0.1:18765');
+  assert.strictEqual(folderSessionToken('http://127.0.0.1:18765'), undefined);
   assert.deepStrictEqual(normalizeFolderInfo({
     available: true, folder: 'id', relative_path: 'separate/id', path: '/host/private/path',
   }), {

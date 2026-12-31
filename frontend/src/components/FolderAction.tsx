@@ -39,6 +39,20 @@ export type FetchLike = (url: string, options?: RequestInit) => Promise<{
 export type FolderLaunchResult = { ok: true } | { ok: false; error: string; status?: number };
 export type FolderPathResult = { ok: true; path: string } | { ok: false; error: string; status?: number };
 
+const helperSessions: Record<string, string> = {};
+
+export function rememberFolderSession(helperUrl: string, token: string): void {
+  helperSessions[helperUrl.replace(/\/+$/, '')] = token;
+}
+
+export function forgetFolderSession(helperUrl: string): void {
+  delete helperSessions[helperUrl.replace(/\/+$/, '')];
+}
+
+export function folderSessionToken(helperUrl: string): string | undefined {
+  return helperSessions[helperUrl.replace(/\/+$/, '')];
+}
+
 const defaultGet: GetJson = async url => {
   try {
     const response = await axios.get(url);
@@ -340,7 +354,7 @@ class FolderAction extends React.Component<Props, State> {
   componentDidUpdate(prevProps: Props): void {
     if (prevProps.kind !== this.props.kind || prevProps.id !== this.props.id) {
       this.setState({
-        target: undefined, copyPath: undefined, token: undefined, launching: false,
+        target: undefined, copyPath: undefined, launching: false,
         launchError: undefined, canCopy: false, copied: false,
       });
       void this.load();
@@ -363,7 +377,10 @@ class FolderAction extends React.Component<Props, State> {
     if (!this.mounted || this.props.kind !== kind || this.props.id !== id) {
       return;
     }
-    this.setState({ target: target || undefined });
+    this.setState({
+      target: target || undefined,
+      token: target ? folderSessionToken(target.helperUrl) : undefined,
+    });
   };
 
   open = (): void => {
@@ -378,7 +395,7 @@ class FolderAction extends React.Component<Props, State> {
     this.setState({ launching: true, launchError: undefined, canCopy: false, copied: false, copyPath: undefined });
     let result: FolderLaunchResult;
     try {
-      let token = this.state.token;
+      let token = this.state.token || folderSessionToken(target.helperUrl);
       if (!token) {
         const code = typeof window !== 'undefined'
           ? window.prompt('Enter the one-time pairing code printed by the local folder helper.')
@@ -391,6 +408,7 @@ class FolderAction extends React.Component<Props, State> {
           throw new Error(paired.error);
         }
         token = paired.token;
+        rememberFolderSession(target.helperUrl, token);
         if (this.mounted) {
           this.setState({ token });
         }
@@ -407,7 +425,10 @@ class FolderAction extends React.Component<Props, State> {
     if (result.ok) {
       this.setState({ launching: false, launchError: undefined, canCopy: false });
     } else {
-      const token = result.status === 401 ? undefined : this.state.token;
+      const token = result.status === 401 ? undefined : (this.state.token || folderSessionToken(target.helperUrl));
+      if (result.status === 401) {
+        forgetFolderSession(target.helperUrl);
+      }
       let path: string | undefined;
       if (token) {
         const resolved = await resolveFolderPath(target.helperUrl, token, target.kind, target.id);
