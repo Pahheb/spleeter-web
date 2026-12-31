@@ -82,6 +82,13 @@ durable sample, cooperative completion is finalized while holding the queue
 lock, and stale API reads do not extrapolate an unverified monotonic anchor;
 the targeted timing/queue suite passes (16 tests).
 
+ETA estimates now use committed inference checkpoints. If remaining work beyond
+the current stage has no measured cost, the interface labels the displayed
+number as a current-stage estimate rather than a total render ETA. Loading with
+no inference plan, uncommitted refinement and 100%-encoding-with-unmeasured
+publication are covered by regression tests; `api.test_timing` (9 tests) and
+the queue frontend test pass.
+
 ## Validation environment
 
 - Backend image: `spleeter-local/backend:quality-v2` with the worktree mounted

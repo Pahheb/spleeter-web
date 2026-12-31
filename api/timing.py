@@ -187,7 +187,7 @@ def progress(attempt, committed, total, partial=0.0, *, clear_partial=True):
         elif total:
             state['partial'] = {'window': int(committed), 'fraction': max(0.0, min(1.0, partial))}
         fraction = _fraction(job, state)
-        if fraction is not None:
+        if fraction is not None and clear_partial:
             _append_sample(state, elapsed, fraction, 'inferring')
         state['elapsed_ms'] = elapsed
         return state
@@ -203,9 +203,6 @@ def partial(attempt, window, fraction):
     def apply(job, state, elapsed):
         state['partial'] = {'window': int(window),
                             'fraction': max(0.0, min(1.0, float(fraction)))}
-        value = _fraction(job, state)
-        if value is not None:
-            _append_sample(state, elapsed, value, state.get('stage') or 'inferring')
         state['elapsed_ms'] = elapsed
         return state
 
@@ -357,6 +354,12 @@ def _observed_stage(state, name):
     return total / count / 1000.0
 
 
+def _committed_fraction(job):
+    if not job.total:
+        return None
+    return max(0.0, min(1.0, float(job.committed) / float(job.total)))
+
+
 def estimate(job, state=None, elapsed_ms=None):
     """Return elapsed, stage and a conservative ETA from persisted evidence."""
     state = state if state is not None else dict(job.timing or {})
@@ -380,74 +383,56 @@ def estimate(job, state=None, elapsed_ms=None):
         result['eta_state'] = 'calculating'
         return result
 
-    fraction = _fraction(job, state)
-    inference_remaining = 0.0
-    inference_known = False
-    inference_eta = 0.0
-    if state.get('inference_done'):
-        inference_known, inference_remaining = True, 0.0
-    elif fraction is not None:
-        inference_known = True
-        inference_remaining = max(0.0, 1.0 - fraction)
-    elif stage_name == 'inferring':
-        inference_known, inference_remaining = True, 1.0
-
-    future = 0.0
-    # Only add observed future stage costs when there is comparable evidence
-    # from this job (for example after a pause/resume).
     order = ('preparing', 'loading', 'inferring', 'encoding', 'publishing')
     current_index = order.index(stage_name) if stage_name in order else len(order)
-    for name in order[current_index + 1:]:
-        observed = _observed_stage(state, name)
-        if observed is not None and name in ('encoding', 'publishing'):
-            future += observed
-
+    current_remaining = None
     if stage_name == 'inferring':
-        if not inference_known:
-            result['eta_state'] = 'calculating'
-            return result
-        if inference_remaining <= 1e-9:
-            result['eta_state'] = 'calculating'
-            return result
+        fraction = _committed_fraction(job)
         rate = _stage_rate(state.get('samples') or [], 'inferring')
-        if rate is None or rate <= 0:
-            result['eta_state'] = 'calculating'
-            return result
-        inference_eta = inference_remaining / rate
-        result.update(eta_seconds=inference_eta + future, eta_state='estimated')
-        return result
-
-    if stage_name in ('encoding', 'publishing'):
+        if fraction is not None and rate is not None and rate > 0:
+            current_remaining = max(0.0, 1.0 - fraction) / rate
+    elif stage_name in ('encoding', 'publishing'):
         stage_rate = _stage_rate(state.get('samples') or [], stage_name)
         progress_known = bool(state.get('stage_progress'))
         if progress_known and stage_rate is not None and stage_rate > 0:
             fraction_done = float(state['stage_progress']['done']) / float(state['stage_progress']['total'])
-            remaining = max(0.0, 1.0 - fraction_done) / stage_rate
-            result.update(eta_seconds=remaining + future, eta_state='estimated')
-            return result
+            current_remaining = max(0.0, 1.0 - fraction_done) / stage_rate
+        else:
+            observed = _observed_stage(state, stage_name)
+            if observed is not None:
+                elapsed_stage = max(0, elapsed_ms - int(state.get('stage_entered_ms') or 0)) / 1000.0
+                current_remaining = max(0.0, observed - elapsed_stage)
+    else:
         observed = _observed_stage(state, stage_name)
         if observed is not None:
             elapsed_stage = max(0, elapsed_ms - int(state.get('stage_entered_ms') or 0)) / 1000.0
-            remaining = max(0.0, observed - elapsed_stage)
-            result.update(eta_seconds=remaining + future, eta_state='estimated')
-            return result
+            current_remaining = max(0.0, observed - elapsed_stage)
+
+    if current_remaining is None:
         result['eta_state'] = 'calculating'
         return result
 
-    # Loading/preparation have no reliable progress until the first milestone.
-    observed = _observed_stage(state, stage_name)
-    if observed is not None:
-        elapsed_stage = max(0, elapsed_ms - int(state.get('stage_entered_ms') or 0)) / 1000.0
-        remaining = max(0.0, observed - elapsed_stage) + future
-        if inference_known:
-            # Inference rate, when known, still contributes after preparation.
+    future = 0.0
+    future_known = True
+    for name in order[current_index + 1:]:
+        if name == 'inferring':
+            if state.get('inference_done'):
+                continue
+            fraction = _committed_fraction(job)
             rate = _stage_rate(state.get('samples') or [], 'inferring')
-            if rate and inference_remaining > 0:
-                remaining += inference_remaining / rate
-            elif inference_remaining > 0:
-                result['eta_state'] = 'calculating'
-                return result
-        result.update(eta_seconds=remaining, eta_state='estimated')
-        return result
-    result['eta_state'] = 'calculating'
+            if fraction is None or rate is None or rate <= 0:
+                future_known = False
+                break
+            future += max(0.0, 1.0 - fraction) / rate
+        else:
+            observed = _observed_stage(state, name)
+            if observed is None:
+                future_known = False
+                break
+            future += observed
+    if future_known:
+        result.update(eta_seconds=current_remaining + future, eta_state='estimated')
+    else:
+        result.update(eta_seconds=current_remaining, eta_state='stage_estimated',
+                      eta_scope='stage')
     return result

@@ -28,6 +28,10 @@ assert.match(runningMarkup, /Elapsed 1:05 · ETA ~2:05/);
 assert.match(renderToStaticMarkup(React.createElement(RenderControls, {
   job: { ...runningTiming, timing: { ...runningTiming.timing, eta_state: 'calculating', eta_seconds: null } },
 })), /ETA Calculating…/);
+assert.match(formatTiming({
+  ...runningTiming,
+  timing: { ...runningTiming.timing, eta_state: 'stage_estimated', eta_seconds: 3 },
+}), /Current stage ~0:03 \(overall ETA calculating\)/);
 assert.match(renderToStaticMarkup(React.createElement(RenderControls, {
   job: { ...runningTiming, timing: { elapsed_ms: 1000, eta_state: 'unavailable', eta_seconds: null, stage: 'loading' } },
 })), /ETA Unavailable/);

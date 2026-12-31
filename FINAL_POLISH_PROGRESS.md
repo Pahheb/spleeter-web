@@ -151,3 +151,9 @@ Validation:
   the queue lock, and API timing projections no longer extrapolate a possibly
   stale worker clock. Added abandoned-pool-loss, stale-read and reset-clock
   coverage in this change.
+- [x] Medium — ETA scope: inferred rates now use checkpoint-committed work;
+  intra-window refinement no longer contributes estimator samples. When
+  evidence covers only the active stage, the UI labels the value “Current
+  stage” and explicitly says the overall ETA is still calculating. Added
+  loading-without-plan, partial-refinement and 100%-encoding regression tests.
+  `api.test_timing` (9 tests) and the queue frontend test pass.

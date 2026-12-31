@@ -65,7 +65,8 @@ class TimingTests(TestCase):
         self.assertEqual(current.timing['stage'], 'inferring')
         self.assertEqual(current.timing['stage_ms']['loading'], 2000)
         estimate = timing.estimate(current)
-        self.assertEqual(estimate['eta_state'], 'estimated')
+        self.assertEqual(estimate['eta_state'], 'stage_estimated')
+        self.assertEqual(estimate['eta_scope'], 'stage')
         self.assertAlmostEqual(estimate['eta_seconds'], 4.0, places=3)
 
         # A stale attempt, or a non-active status, cannot write.
@@ -163,7 +164,8 @@ class TimingTests(TestCase):
         job.elapsed_ms = 7000
         with patch('api.timing.now', return_value=7.0):
             estimate = timing.estimate(job)
-        self.assertEqual(estimate['eta_state'], 'estimated')
+        self.assertEqual(estimate['eta_state'], 'stage_estimated')
+        self.assertEqual(estimate['eta_scope'], 'stage')
         self.assertAlmostEqual(estimate['eta_seconds'], 5.0, places=2)
 
         full = dict(attempt=str(attempt), anchor=6.0, base_ms=6000, stage='encoding',
@@ -185,7 +187,8 @@ class TimingTests(TestCase):
         job.elapsed_ms = 12000
         with patch('api.timing.now', return_value=12.0):
             estimate = timing.estimate(job)
-        self.assertEqual(estimate['eta_state'], 'estimated')
+        self.assertEqual(estimate['eta_state'], 'stage_estimated')
+        self.assertEqual(estimate['eta_scope'], 'stage')
         self.assertAlmostEqual(estimate['eta_seconds'], 12.0, places=2)
 
     def test_estimator_refinement_demucs_and_finalization(self):
@@ -200,7 +203,8 @@ class TimingTests(TestCase):
         with patch('api.timing.now', return_value=10.0):
             estimate = timing.estimate(job)
         self.assertAlmostEqual(estimate['progress_fraction'], 0.375, places=4)
-        self.assertAlmostEqual(estimate['eta_seconds'], (0.625 / (0.375 / 10.0)), places=2)
+        self.assertAlmostEqual(estimate['eta_seconds'], (0.75 / (0.375 / 10.0)), places=2)
+        self.assertEqual(estimate['eta_state'], 'stage_estimated')
 
         demucs = self.add('htdemucs')
         demucs.attempt, demucs.status = attempt, Job.RUNNING
@@ -212,6 +216,7 @@ class TimingTests(TestCase):
         with patch('api.timing.now', return_value=20.0):
             estimate = timing.estimate(demucs)
         self.assertAlmostEqual(estimate['eta_seconds'], 60.0, places=2)
+        self.assertEqual(estimate['eta_state'], 'stage_estimated')
 
         demucs.timing = dict(attempt=str(attempt), anchor=4.0, base_ms=4000, stage='publishing')
         demucs.elapsed_ms = 4000
@@ -244,3 +249,49 @@ class TimingTests(TestCase):
         self.assertEqual(summary['timing']['stage'], 'preparing')
         self.assertIn(summary['timing']['eta_state'], ('calculating', 'unavailable'))
         self.assertEqual(Job.objects.get(pk=job.pk).elapsed_ms, 5000)
+
+    def test_partial_refinement_does_not_change_eta_rate_or_claim_full_estimate(self):
+        job = self.add('stem_fission_large')
+        attempt = rq.claim(self.worker, *rq.reserve(self.worker, 1)).attempt
+        Job.objects.filter(pk=job.pk).update(total=4, committed=1)
+        self.clock.advance(4)
+        timing.progress(attempt, 1, 4)
+        before = Job.objects.get(pk=job.pk).timing['samples'][-1]
+        self.clock.advance(1)
+        timing.partial(attempt, 1, 0.9)
+        after = Job.objects.get(pk=job.pk).timing['samples'][-1]
+        self.assertEqual(after, before)
+
+        # A known current-stage rate is reported as stage-only while future
+        # encoding/publication costs have not yet been measured.
+        current = Job.objects.get(pk=job.pk)
+        estimate = timing.estimate(current)
+        self.assertEqual(estimate['eta_state'], 'calculating')
+        self.assertIsNone(estimate['eta_seconds'])
+
+    def test_unmeasured_future_publication_never_looks_like_zero_total_eta(self):
+        attempt = uuid.uuid4()
+        job = self.add()
+        job.attempt, job.status, job.total, job.committed = attempt, Job.RUNNING, 2, 2
+        job.timing = dict(attempt=str(attempt), anchor=0, base_ms=0, stage='encoding',
+                          inference_done=True, stage_progress={'done': 4, 'total': 4},
+                          samples=[{'ms': 0, 'p': 0, 'stage': 'encoding'},
+                                   {'ms': 10000, 'p': 1, 'stage': 'encoding'}])
+        job.elapsed_ms = 10000
+        estimate = timing.estimate(job)
+        self.assertEqual(estimate['eta_state'], 'stage_estimated')
+        self.assertEqual(estimate['eta_scope'], 'stage')
+        self.assertEqual(estimate['eta_seconds'], 0.0)
+
+    def test_loading_estimate_is_explicitly_limited_to_current_stage(self):
+        attempt = uuid.uuid4()
+        job = self.add()
+        job.attempt, job.status = attempt, Job.RUNNING
+        job.timing = dict(attempt=str(attempt), anchor=0, base_ms=0, stage='loading',
+                          stage_entered_ms=0, stage_count={'loading': 1},
+                          stage_ms={'loading': 6000})
+        job.elapsed_ms = 3000
+        estimate = timing.estimate(job)
+        self.assertEqual(estimate['eta_state'], 'stage_estimated')
+        self.assertEqual(estimate['eta_scope'], 'stage')
+        self.assertEqual(estimate['eta_seconds'], 3.0)

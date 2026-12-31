@@ -95,6 +95,10 @@ export function formatTiming(job: RenderJob): string {
     const eta = Math.max(1, Math.round(timing.eta_seconds));
     return `${elapsed} · ETA ~${formatDuration(eta)}`;
   }
+  if (timing.eta_state === 'stage_estimated' && typeof timing.eta_seconds === 'number') {
+    const eta = Math.max(1, Math.round(timing.eta_seconds));
+    return `${elapsed} · Current stage ~${formatDuration(eta)} (overall ETA calculating)`;
+  }
   if (timing.eta_state === 'calculating') {
     return `${elapsed} · ETA Calculating…`;
   }
