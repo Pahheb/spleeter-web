@@ -678,6 +678,8 @@ class RenderJob(models.Model):
 
     sequence = models.BigAutoField(primary_key=True)
     queue_rank = models.PositiveBigIntegerField(null=True)
+    active_ms = models.PositiveBigIntegerField(null=True)
+    timing = models.JSONField(default=dict)
     id = models.UUIDField(default=uuid.uuid4, unique=True)
     source = models.ForeignKey(SourceTrack, on_delete=models.CASCADE)
     static = models.OneToOneField(StaticMix, null=True, on_delete=models.SET_NULL, related_name='render')

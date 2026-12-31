@@ -140,3 +140,7 @@ checkReorder().catch(error => {
   console.error(error);
   process.exitCode = 1;
 });
+
+assert.match(describe({ ...job, elapsed_seconds: 65 }), /1m 5s elapsed/);
+assert.match(describe({ ...job, status: 'In Progress', remaining_seconds: 11 }), /About 15s left/);
+assert.match(describe({ ...job, status: 'In Progress', remaining_seconds: null }), /ETA unavailable/);

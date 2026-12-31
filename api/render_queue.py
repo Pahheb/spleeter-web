@@ -198,6 +198,7 @@ def control(job_id, action, digest=None):
             job.batches.all().delete()
             job.storage = uuid.uuid4()
             job.committed = job.total = 0
+            job.active_ms, job.timing = None, {}
             job.execution = {}
             job.restart_required = False
             job.status, job.reason, job.error, job.finished = Job.QUEUED, '', '', None
@@ -278,6 +279,8 @@ def claim(worker, job_id, generation, token):
             return
         job.status, job.attempt, job.dispatch = Job.RUNNING, job.dispatch, None
         job.error = ''
+        from . import render_timing
+        render_timing.start(job)
         job.started = job.started or timezone.now()
         job.save()
         projection(job, TaskStatus.IN_PROGRESS, celery_id=job.attempt)
@@ -285,6 +288,7 @@ def claim(worker, job_id, generation, token):
 
 
 def finish_attempt(attempt, error=None, interrupted=False):
+    from . import render_timing
     with locked() as q:
         job = Job.objects.filter(attempt=attempt).first()
         if not job:
@@ -292,6 +296,8 @@ def finish_attempt(attempt, error=None, interrupted=False):
         if interrupted and job.status != Job.CANCELLED:
             suspend(q, 'interrupted')
             job.refresh_from_db()
+        if not interrupted and job.status in Job.ACTIVE:
+            render_timing.sample(job)
         job.attempt = None
         if job.status == Job.CANCELLED:
             transaction.on_commit(lambda: discard(job.storage))

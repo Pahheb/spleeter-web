@@ -170,6 +170,8 @@ class Checkpoint:
                     execution=plan, total=len(plan['starts'])):
                 raise rq.Interrupted()
             job.execution, job.total = plan, len(plan['starts'])
+        from . import render_timing
+        render_timing.begin(self.attempt, plan, job.committed)
         # Demucs shifts and ensemble members occupy adjacent, disjoint sample ranges.
         # Keep only one stream in RAM, even for four shifts of a four-member bag.
         self.saved_regions = list(regions(job))
@@ -242,6 +244,10 @@ class Checkpoint:
                 raise rq.Interrupted()
             job.batches.create(next_window=next_window, frontier=frontier, end=end,
                                prefix=prefix, tail=tail, state=self.state)
+            from . import render_timing
+            current = Job.objects.get(pk=job.pk)
+            render_timing.sample(current, committed=next_window)
+            current.save(update_fields=['active_ms', 'timing'])
             fault('manifest')
         fault('committed')
         job.committed = next_window

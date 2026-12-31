@@ -36,10 +36,23 @@ export async function sendAction(path: string, generation?: string): Promise<Que
   return result;
 }
 
+function formatTime(seconds: number): string {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remainder = seconds % 60;
+  return (hours ? hours + 'h ' : '') + (minutes || hours ? minutes + 'm ' : '') + remainder + 's';
+}
+
 export function describe(job: RenderJob): string {
   const reason = reasons[job.reason];
   const progress = job.total && job.status !== 'Completed' ? ' · ' + job.progress + '%' : '';
-  return job.status + (reason && job.status === 'Paused' ? ' ' + reason : '') + progress;
+  const elapsed = job.elapsed_seconds == null ? '' : ' · ' + formatTime(job.elapsed_seconds) + ' elapsed';
+  const eta = job.status !== 'In Progress'
+    ? ''
+    : job.remaining_seconds == null
+      ? ' · ETA unavailable'
+      : ' · About ' + formatTime(Math.ceil(job.remaining_seconds / 5) * 5) + ' left';
+  return job.status + (reason && job.status === 'Paused' ? ' ' + reason : '') + progress + elapsed + eta;
 }
 
 interface ControlProps {
@@ -161,7 +174,10 @@ export default class RenderQueue extends React.Component<Props, State> {
         return;
       }
       const previous = this.state.queue;
-      if (previous && JSON.stringify(previous.jobs) !== JSON.stringify(queue.jobs)) {
+      const projection = (state: QueueState) => state.jobs.map(
+        ({ elapsed_seconds, remaining_seconds, ...job }) => job
+      );
+      if (previous && JSON.stringify(projection(previous)) !== JSON.stringify(projection(queue))) {
         this.props.refresh();
       }
       this.setState({ queue, error: '' });

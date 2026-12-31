@@ -7,7 +7,7 @@ from django.http import JsonResponse
 from django.utils import timezone
 from rest_framework.views import APIView
 
-from . import render_queue as rq
+from . import render_queue as rq, render_timing
 from .models import RenderJob as Job, RenderQueue
 
 
@@ -27,6 +27,8 @@ def summary(job):
                 separator=spec['separator'], source=job.source_id, status=job.status,
                 reason=job.reason, error=job.error, restart_required=job.restart_required,
                 resumable=job.resumable, progress=progress, committed=job.committed, total=job.total,
+                elapsed_seconds=job.active_ms // 1000 if job.active_ms is not None else None,
+                remaining_seconds=render_timing.estimate(job),
                 actions=actions, created=job.created, updated=job.updated, finished=job.finished)
 
 

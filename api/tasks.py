@@ -92,7 +92,7 @@ def output_name(mix, part, ext):
 
 def publish(job, mix, outputs, ext):
     """Publish a complete validated set. Local folders move as one unit."""
-    from . import render_queue as rq
+    from . import render_queue as rq, render_timing
     from .models import RenderJob as Job
     import subprocess
     from .native_cache import digest
@@ -132,7 +132,8 @@ def publish(job, mix, outputs, ext):
                     names[part] = default_storage.save(names[part], File(handle), max_length=255)
                     published.append(names[part])
         with rq.locked():
-            if not Job.objects.filter(pk=job.pk, attempt=job.attempt, status=Job.RUNNING).exists():
+            current = Job.objects.filter(pk=job.pk, attempt=job.attempt, status=Job.RUNNING).first()
+            if current is None:
                 raise rq.Interrupted()
             if local and not dest.exists():
                 stage.rename(dest)
@@ -147,7 +148,9 @@ def publish(job, mix, outputs, ext):
                     DynamicMixStem.objects.create(mix=mix, name=key, file=name)
             now = timezone.now()
             type(mix).objects.filter(pk=mix.pk).update(**fields, status=TaskStatus.DONE, date_finished=now)
-            Job.objects.filter(pk=job.pk).update(status=Job.DONE, attempt=None, updated=now, finished=now)
+            render_timing.sample(current, completed=True)
+            Job.objects.filter(pk=job.pk).update(status=Job.DONE, attempt=None, updated=now, finished=now,
+                                                  active_ms=current.active_ms, timing=current.timing)
             job.batches.all().delete()
         published.clear()
         rq.discard(job.storage)
@@ -190,7 +193,7 @@ def create_mix(job):
 @app.task(ignore_result=True)
 def render(job_id, generation, token):
     from contextlib import nullcontext
-    from . import render_queue as rq, render_worker
+    from . import render_queue as rq, render_timing, render_worker
     from .models import RenderJob
     import uuid
     if not render_worker.session or render_worker.stopping.is_set():
@@ -208,7 +211,8 @@ def render(job_id, generation, token):
         if job is None:
             return
         try:
-            create_mix(job)
+            with render_timing.sampling(job.attempt):
+                create_mix(job)
         except rq.Interrupted:
             rq.finish_attempt(job.attempt)
         except (SoftTimeLimitExceeded, rq.WorkerLost):

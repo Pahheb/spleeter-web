@@ -14,6 +14,8 @@ export interface RenderJob {
   progress: number;
   total: number;
   committed: number;
+  elapsed_seconds: number | null;
+  remaining_seconds: number | null;
   actions: RenderAction[];
 }
 export interface QueueState {

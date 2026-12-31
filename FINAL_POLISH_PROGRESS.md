@@ -7,3 +7,9 @@ Base verified locally at eda59ae629efd64fe41bffc8ac665cf91a3a331d. Created the i
 Added a nullable rank override. Existing rows and new submissions use their original sequence until moved. Reorder, claim, and cancellation share the existing write gate. Worker startup preserves rank and still requires explicit queue activation for unfinished work.
 
 Verified 12 queue tests, six crash recovery boundaries, concurrent reorder/claim/cancel, frontend queue tests, TypeScript, Django check and migration consistency in disposable offline containers.
+
+## Elapsed time and ETA
+
+Persist attempt-scoped monotonic samples at checkpoints, safe stops, successful publication, and every five seconds during long stages. Recovery retains the last committed sample. ETA combines smoothed committed-window costs with observed comparable finalization costs. Cache-only or unmeasured plans show unavailable when there is no reliable total. Numerical adapters and cache keys are untouched.
+
+Passed the 104-test backend suite (3 optional skips), 16 focused timing/queue tests, the recovery/race script, and an isolated upgrade that resumed a baseline-written checkpoint and read a baseline-written native cache entry. Frontend queue tests, TypeScript, and production build passed.
