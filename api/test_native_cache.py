@@ -97,6 +97,31 @@ class CacheTests(TestCase):
         self.assertEqual(canonical_file_digest(other), __import__('hashlib').sha256(b'unrelated').hexdigest())
 
     @skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires worker libraries')
+    def test_cc05_adapter_identity_is_a_native_cache_legacy_key(self):
+        from pathlib import Path
+        source = self.cache.root / 'input'
+        source.write_bytes(b'input')
+        adapter = self.cache.root / 'adapter'
+        adapter.write_bytes(b'cc05-adapter')
+        samples = self.outputs['a']
+        options = dict(policy=vars(Inference()), overlap=.5)
+
+        from . import native_cache
+        cc05 = 'b13a346e789f4a6e9419b4989c2ad9f47b5664c2f80c533a1b17e21fc2eb3c0a'
+        eda = 'db7255a138469bd44a3579324e59f10908b47ed48f8771ca9733e3adbd1c83ea'
+        with patch('api.native_cache.digest',
+                   autospec=True,
+                   side_effect=lambda path: (
+                       cc05 if Path(path) == adapter else
+                       __import__('hashlib').sha256(Path(path).read_bytes()).hexdigest())):
+            cc05_key, legacy = identity(source, samples, 'cpu', 'deformer', options, [adapter])
+        raw_legacy = legacy if isinstance(legacy, (list, tuple)) else [legacy]
+        self.assertGreater(len(raw_legacy), 0)
+        self.assertNotEqual(cc05_key, raw_legacy[0])
+        self.assertEqual(native_cache.canonical_identity({'files': [cc05]}),
+                         {'files': [eda]})
+
+    @skipUnless(os.getenv('SEPARATION_AUDIO_TESTS') == '1', 'requires worker libraries')
     def test_timing_only_adapter_upgrade_preserves_native_cache_key(self):
         from pathlib import Path
         source = self.cache.root / 'input'

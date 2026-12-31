@@ -35,6 +35,14 @@ TIMING_ONLY_ADAPTER_DIGESTS = {
         '1948a5b262ef5a328cefd8eed0af54a61a1408322ff20ea4efc43c350354d7e2',
 }
 
+# cc05a95 contained the raw post-timing adapter files.  eda59ae contained the
+# pre-timing files below.  Both revisions produced the same inference and
+# checkpoint evidence apart from these exact timing-only adapter additions.
+CC05_TO_EDA_ADAPTER_DIGESTS = dict(TIMING_ONLY_ADAPTER_DIGESTS)
+EDA_TO_CC05_ADAPTER_DIGESTS = {
+    eda: cc05 for cc05, eda in CC05_TO_EDA_ADAPTER_DIGESTS.items()
+}
+
 
 def digest(path):
     with open(path, 'rb') as handle:
@@ -45,6 +53,19 @@ def canonical_file_digest(path):
     """Return the compatibility-normalized digest for one identity input file."""
     value = digest(path)
     return TIMING_ONLY_ADAPTER_DIGESTS.get(value, value)
+
+
+def canonical_identity(value):
+    """Normalize exact timing-only adapter digests in persisted manifests."""
+    if isinstance(value, dict):
+        return {key: canonical_identity(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [canonical_identity(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(canonical_identity(item) for item in value)
+    if isinstance(value, str):
+        return TIMING_ONLY_ADAPTER_DIGESTS.get(value, value)
+    return value
 
 
 def enabled(policy):
@@ -107,12 +128,16 @@ def identity(source, wave, device, model, options, files, *, geometry=None, evid
     if (model.startswith('stem_fission_') and geometry.get('algorithm') == 1 and
             data['files'][0] == '1948a5b262ef5a328cefd8eed0af54a61a1408322ff20ea4efc43c350354d7e2'):
         data['files'][0] = '80b4fa6d827842c07658035ad37f2e562c7fa2fee803d0d9bfd721d42a1c7a9e'
-    legacy = None
+    legacy = []
+    cc05_files = [EDA_TO_CC05_ADAPTER_DIGESTS.get(value, value) for value in data['files']]
+    cc05_data = dict(data, files=cc05_files)
+    legacy.append(key(cc05_data))
     if geometry == original.get(model):
-        legacy = key(dict(data, files=[old[model], *data['files'][1:]]))
+        legacy.append(key(dict(data, files=[old[model], *data['files'][1:]])))
     data['geometry'] = geometry
     if evidence is not None:
         evidence.update(json.loads(json.dumps(data)))
+    legacy = legacy or None
     return key(data), legacy
 
 
@@ -204,7 +229,11 @@ class NativeCache:
         with FileLock(self.root / f'{key[:2]}.lock'):
             outputs = self._read(key, names, frames, size)
             if outputs is None and legacy:
-                outputs = self._read(legacy, names, frames, size)
+                legacy_keys = legacy if isinstance(legacy, (list, tuple)) else [legacy]
+                for legacy_key in legacy_keys:
+                    outputs = self._read(legacy_key, names, frames, size)
+                    if outputs is not None:
+                        break
             if outputs is not None:
                 LOG.info('Native FP32 cache hit')
                 return outputs

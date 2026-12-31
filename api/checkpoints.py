@@ -15,7 +15,7 @@ from django.utils import timezone
 from . import render_queue as rq
 from . import timing
 from .models import RenderJob as Job
-from .native_cache import digest
+from .native_cache import digest, canonical_identity
 
 LOG = logging.getLogger(__name__)
 VERSION = 1
@@ -139,7 +139,9 @@ class Checkpoint:
             raise rq.Incompatible('Missing checkpoint metadata. Restore it or explicitly restart.')
         if self.job.execution and self.job.execution.get('version') != VERSION:
             raise rq.Incompatible('Unsupported checkpoint format.')
-        if self.job.execution and self.job.execution.get('identity') != self.identity:
+        recorded_identity = canonical_identity(self.job.execution.get('identity')) if self.job.execution else None
+        current_identity = canonical_identity(self.identity)
+        if recorded_identity is not None and recorded_identity != current_identity:
             raise rq.Incompatible('Source, weights or execution settings changed. Restore them or restart.')
 
     def boundary(self):
@@ -160,8 +162,10 @@ class Checkpoint:
         plan = json.loads(json.dumps(plan, allow_nan=False))
         self.plan = plan
         self.planes = len(plan['names']) * plan['channels'] + 1
-        if job.execution and job.execution != plan:
-            changed = ', '.join(k for k in plan if plan[k] != job.execution.get(k))
+        if (job.execution and
+                canonical_identity(job.execution) != canonical_identity(plan)):
+            normalized_execution = canonical_identity(job.execution)
+            changed = ', '.join(k for k in plan if canonical_identity(plan[k]) != normalized_execution.get(k))
             raise rq.Incompatible('Incompatible checkpoint (' + changed + '). Restore settings or restart.')
         self.folder.mkdir(parents=True, mode=0o700, exist_ok=True)
         rq.sync_directory(self.folder.parent)

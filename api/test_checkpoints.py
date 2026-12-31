@@ -104,6 +104,29 @@ class CheckpointTests(TransactionTestCase):
         with self.assertRaises(rq.Incompatible):
             session.begin(self.result * 0, self.weights * 0, **self.plan)
 
+    def test_cc05_adapter_identity_is_accepted_but_other_weights_are_not(self):
+        from pathlib import Path
+        from . import native_cache
+        adapter = Path(__file__).parent / 'separators' / 'deformer_separator.py'
+        cc05_hash = 'b13a346e789f4a6e9419b4989c2ad9f47b5664c2f80c533a1b17e21fc2eb3c0a'
+        eda_hash = 'db7255a138469bd44a3579324e59f10908b47ed48f8771ca9733e3adbd1c83ea'
+        self.assertEqual(native_cache.canonical_file_digest(adapter), eda_hash)
+        execution = self.job.execution
+        execution['identity']['files'] = [cc05_hash]
+        self.job.execution = execution
+        self.job.save(update_fields=['execution'])
+        session = cp.Checkpoint(self.job.attempt)
+        session.identity['files'] = [eda_hash]
+        self.assertEqual(session.begin(self.result * 0, self.weights * 0, **self.plan), 1)
+
+        execution['identity']['files'] = [cc05_hash, 'old-weight-digest']
+        self.job.execution = execution
+        self.job.save(update_fields=['execution'])
+        session = cp.Checkpoint(self.job.attempt)
+        session.identity['files'] = [eda_hash, 'new-weight-digest']
+        with self.assertRaises(rq.Incompatible):
+            session.begin(self.result * 0, self.weights * 0, **self.plan)
+
     def test_only_latest_batch_missing(self):
         self.store.commit(self.result + 100, self.weights + 100, 2)
         (self.store.folder / self.job.batches.last().prefix).unlink()
