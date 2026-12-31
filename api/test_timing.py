@@ -283,6 +283,20 @@ class TimingTests(TestCase):
         self.assertEqual(estimate['eta_scope'], 'stage')
         self.assertEqual(estimate['eta_seconds'], 0.0)
 
+    def test_interrupted_publishing_phase_is_not_an_completed_duration_sample(self):
+        attempt = uuid.uuid4()
+        job = self.add()
+        job.attempt, job.status = attempt, Job.RUNNING
+        job.elapsed_ms = 5000
+        job.timing = dict(attempt=str(attempt), anchor=4.0, base_ms=4000,
+                          elapsed_ms=5000, stage='publishing',
+                          stage_entered_ms=4000, stage_ms={}, stage_count={})
+        timing.finish_locked(job, stage_name='paused', persisted_only=True)
+        job.save(update_fields=['elapsed_ms', 'timing'])
+        job.refresh_from_db()
+        self.assertNotIn('publishing', job.timing['stage_ms'])
+        self.assertNotIn('publishing', job.timing['stage_count'])
+
     def test_loading_estimate_is_explicitly_limited_to_current_stage(self):
         attempt = uuid.uuid4()
         job = self.add()

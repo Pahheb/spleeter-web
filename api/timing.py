@@ -286,7 +286,7 @@ def finish_locked(job, *, stage_name='paused', persisted_only=False):
     else:
         elapsed = _elapsed(job, state)
     previous = state.get('stage')
-    if previous in STAGES:
+    if previous in STAGES and not (previous == 'publishing' and stage_name != 'completed'):
         durations = dict(state.get('stage_ms') or {})
         counts = dict(state.get('stage_count') or {})
         durations[previous] = int(durations.get(previous, 0)) + max(
@@ -308,7 +308,7 @@ def finish(attempt, *, stage_name='completed', final_status=None):
     def apply(job, state, elapsed):
         if not state.get('finalized'):
             previous = state.get('stage')
-            if previous in STAGES:
+            if previous in STAGES and not (previous == 'publishing' and stage_name != 'completed'):
                 durations = dict(state.get('stage_ms') or {})
                 counts = dict(state.get('stage_count') or {})
                 durations[previous] = int(durations.get(previous, 0)) + max(
