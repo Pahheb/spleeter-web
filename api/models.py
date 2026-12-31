@@ -719,6 +719,13 @@ class RenderJob(models.Model):
         return self.dynamic if self.dynamic_id else self.static
 
 
+class BatchSubmission(models.Model):
+    """A stable receipt for retrying one file after a lost response."""
+    key = models.UUIDField(primary_key=True, editable=False)
+    identity = models.CharField(max_length=64)
+    result = models.JSONField()
+
+
 class RenderCheckpoint(models.Model):
     """File data are durable before this manifest row becomes visible."""
     id = models.AutoField(primary_key=True)

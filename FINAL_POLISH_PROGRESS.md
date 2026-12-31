@@ -13,3 +13,9 @@ Verified 12 queue tests, six crash recovery boundaries, concurrent reorder/claim
 Persist attempt-scoped monotonic samples at checkpoints, safe stops, successful publication, and every five seconds during long stages. Recovery retains the last committed sample. ETA combines smoothed committed-window costs with observed comparable finalization costs. Cache-only or unmeasured plans show unavailable when there is no reliable total. Numerical adapters and cache keys are untouched.
 
 Passed the 104-test backend suite (3 optional skips), 16 focused timing/queue tests, the recovery/race script, and an isolated upgrade that resumed a baseline-written checkpoint and read a baseline-written native cache entry. Frontend queue tests, TypeScript, and production build passed.
+
+## Batch submission
+
+Added multi-select, drop and folder input with ordered per-file submission. A durable receipt binds file bytes, filename, mix type and options. Failed validation rolls back only that item. Storage cleanup is limited to the exact newly allocated object. An ambiguous retry keeps the original request and key.
+
+Passed 15 batch and queue backend tests, migration consistency, frontend batch and queue tests, and TypeScript in disposable containers.

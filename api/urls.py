@@ -3,6 +3,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 
 from . import views
+from .batch import BatchItemView
 from .render_api import QueueView
 from .exports import MixExport, StemArchive
 
@@ -10,6 +11,7 @@ urlpatterns = [
     path('api/render-queue/', QueueView.as_view()),
     path('api/render-queue/<str:action>/', QueueView.as_view()),
     path('api/render-jobs/<uuid:id>/<str:action>/', QueueView.as_view()),
+    path('api/render-batch/item/', BatchItemView.as_view()),
     path('api/models/', views.ModelCapabilitiesView.as_view()),
     path('api/mix/dynamic/<uuid:id>/export/', MixExport.as_view()),
     path('api/mix/dynamic/<uuid:id>/stems.zip', StemArchive.as_view()),

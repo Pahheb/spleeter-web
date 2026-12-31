@@ -144,3 +144,44 @@ checkReorder().catch(error => {
 assert.match(describe({ ...job, elapsed_seconds: 65 }), /1m 5s elapsed/);
 assert.match(describe({ ...job, status: 'In Progress', remaining_seconds: 11 }), /About 15s left/);
 assert.match(describe({ ...job, status: 'In Progress', remaining_seconds: null }), /ETA unavailable/);
+
+const { selectAudio, sortItems, uploadItems } = require('./src/components/Upload/BatchUpload');
+const selection = selectAudio([{ name: '01.WAV' }, { name: 'cover.png' }, { name: '02.flac' }]);
+assert.deepStrictEqual(selection.files.map(file => file.name), ['01.WAV', '02.flac']);
+assert.strictEqual(selection.skipped, 1);
+assert.deepStrictEqual(sortItems([{ path: 'b/02' }, { path: 'a/01' }]).map(row => row.path), ['a/01', 'b/02']);
+
+async function checkBatch() {
+  const request = (kind, separator) => ({ kind, options: { separator } });
+  const original = request('dynamic', 'spleeter');
+  const corrected = request('static', 'deformer');
+  const item = (key, extra = {}) => ({ key, file: {}, ...extra });
+  const calls = [];
+  global.FormData = class {
+    fields = {};
+    append(key, value) { this.fields[key] = value; }
+  };
+  global.fetch = async (path, { body }) => {
+    assert.strictEqual(path, '/api/render-batch/item/');
+    calls.push(body.fields);
+    if (body.fields.key === 'second') throw new Error('Connection lost');
+    if (body.fields.key === 'third') {
+      return { ok: false, status: 400, json: async () => ({ file: ['Invalid file'] }) };
+    }
+    return { ok: true };
+  };
+  const results = [];
+  await uploadItems([item('first'), item('second'), item('third'), item('fourth')], original, row => results.push(row));
+  assert.deepStrictEqual(results.map(row => !!row.done), [true, false, false, true]);
+  assert.strictEqual(results[1].retry, original);
+  assert.strictEqual(results[2].retry, undefined);
+  assert.strictEqual(results[2].error, 'Invalid file');
+  calls.length = 0;
+  await uploadItems(results, corrected, () => {});
+  assert.deepStrictEqual(calls.map(call => [call.key, call.kind]), [['second', 'dynamic'], ['third', 'static']]);
+}
+// The queue command test installs its own fetch stub first.
+setImmediate(() => checkBatch().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+}));

@@ -10,6 +10,7 @@ import { YouTubeLinkFetchStatus } from '../../models/YouTubeLinkFetchStatus';
 import { YouTubeSearchResponse } from '../../models/YouTubeSearchResponse';
 import { YouTubeVideo } from '../../models/YouTubeVideo';
 import { getYouTubeLinkForId } from '../../Utils';
+import BatchUpload from './BatchUpload';
 import CustomInput from './CustomInput';
 import CustomPreview from './CustomPreview';
 import './UploadModal.css';
@@ -39,6 +40,7 @@ interface Props {
 
 interface State {
   droppedFile: boolean;
+  batch?: boolean;
   fetchStatus: YouTubeLinkFetchStatus;
   isUploading: boolean;
   detailsStep: boolean;
@@ -57,6 +59,7 @@ class UploadModal extends React.Component<Props, State> {
     super(props);
     this.state = {
       droppedFile: false,
+      batch: false,
       fetchStatus: YouTubeLinkFetchStatus.IDLE,
       isUploading: false,
       isSubmitting: false,
@@ -74,6 +77,7 @@ class UploadModal extends React.Component<Props, State> {
   resetState = (): void => {
     this.setState({
       droppedFile: false,
+      batch: false,
       fetchStatus: YouTubeLinkFetchStatus.IDLE,
       isUploading: false,
       isSubmitting: false,
@@ -395,6 +399,14 @@ class UploadModal extends React.Component<Props, State> {
       errors,
     } = this.state;
     const { show } = this.props;
+    if (this.state.batch) {
+      return (
+        <Modal show={show} backdrop="static" keyboard={false} onExited={this.onExited}
+          onHide={this.onHide}>
+          <BatchUpload close={this.onHide} refresh={this.props.refresh} />
+        </Modal>
+      );
+    }
     const modalTitle = detailsStep ? 'Fill in the details' : 'Upload song or provide YouTube video';
     const primaryText = detailsStep ? 'Finish' : 'Next';
 
@@ -436,6 +448,10 @@ class UploadModal extends React.Component<Props, State> {
                 InputComponent={CustomInput}
                 PreviewComponent={CustomPreview}
               />
+              <Button className="mt-2" variant="outline-primary" disabled={droppedFile || !!link}
+                onClick={() => this.setState({ batch: true })}>
+                Upload multiple files or a folder
+              </Button>
               <hr className="hr-text" data-content="OR" />
               <YouTubeForm
                 fetchStatus={fetchStatus}
