@@ -73,7 +73,10 @@ The helper validates:
   trusted host root. Traversal, wrong IDs, symlinks, missing folders and
   unpublished results are rejected before launching.
 - `xdg-open` is invoked with a single validated absolute directory argument and
-  no shell.
+  no shell. A non-zero exit is reported as a launch failure; an opener that stays
+  in the foreground after opening a desktop window (observed with Dolphin under
+  a non-KDE desktop) is treated as launched once it has stayed running for the
+  short probe interval.
 
 ## Frontend action and fallback
 
@@ -91,6 +94,7 @@ in `MixTable` and the completed dynamic mixer header.
   disagreeing outputs, unpublished statuses, cloud storage, symlinks, config.
 - `scripts/test_folder_helper.py`: exact stub-opener argument capture, origin/
   preflight/token rejection, malformed identifiers/JSON, traversal, symlink,
-  unpublished/error responses, opener failure, config validation.
+  unpublished/error responses, opener failure, foreground desktop opener,
+  config validation.
 - `frontend/test-folder-action.js`: config/eligibility hiding, helper request
   shape, error handling, copy fallback and action markup.

@@ -154,17 +154,23 @@ class FolderService:
 
     def open_directory(self, directory):
         try:
-            completed = subprocess.run(
+            process = subprocess.Popen(
                 [self.opener, str(directory)],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=10,
+                start_new_session=True,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError:
             raise LaunchError(502, 'Could not launch the desktop file manager.')
-        if completed.returncode != 0:
+        try:
+            returncode = process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            # Some desktop file managers (notably Dolphin when xdg-open falls
+            # back to its generic launcher) stay in the foreground after opening
+            # a window. Treat a still-running opener as launched, not as failure.
+            return str(directory)
+        if returncode != 0:
             raise LaunchError(502, 'Could not launch the desktop file manager.')
         return str(directory)
 

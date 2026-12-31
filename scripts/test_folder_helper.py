@@ -247,6 +247,49 @@ class FolderHelperTests(unittest.TestCase):
         self.assertFalse(payload['opened'])
         self.assertEqual(json.loads(self.opener_log.read_text()), [str(self.root.resolve() / self.valid_id)])
 
+    def test_foreground_desktop_opener_that_stays_running_is_reported_as_launched(self):
+        self.app_payload()
+        foreground = self.base / 'foreground-opener'
+        foreground.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, time\n'
+            'open(os.environ["STUB_OPENER_LOG"], "w").write(str(os.getpid()))\n'
+            'time.sleep(30)\n'
+        )
+        foreground.chmod(foreground.stat().st_mode | stat.S_IXUSR)
+        service = fh.FolderService(str(self.root), self.app_origin, self.token, str(foreground))
+        server = fh.create_server(service, 0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_address[1]}/open'
+        try:
+            status, _, raw = request(
+                self.opener_http, url, headers={
+                    'Origin': self.app_origin,
+                    'Authorization': f'Bearer {self.token}',
+                    'Content-Type': 'application/json',
+                },
+                body={'kind': 'static', 'id': self.valid_id},
+            )
+            self.assertEqual(status, 200, raw)
+            payload = json.loads(raw)
+            self.assertTrue(payload['opened'])
+            pid = int(self.opener_log.read_text())
+            try:
+                os.kill(pid, 15)
+            except ProcessLookupError:
+                pass
+        finally:
+            # The foreground opener runs this extra process; terminate it even
+            # if assertions fail.
+            if self.opener_log.exists():
+                try:
+                    os.kill(int(self.opener_log.read_text()), 15)
+                except (ProcessLookupError, ValueError):
+                    pass
+
     def test_config_validation(self):
         self.assertEqual(fh.validate_app_origin('http://127.0.0.1:18492/'), 'http://127.0.0.1:18492')
         for bad in ('', 'http://example.com', 'http://127.0.0.1:18492/path',

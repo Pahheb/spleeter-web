@@ -84,7 +84,6 @@ class LocalFolderTests(TestCase):
         return self.client.get(f'/api/local-folder/{kind}/{mix.id}/')
 
     def test_config_disabled_by_default_and_invalid_settings_hidden(self):
-        self.client.get('/api/local-folder/')
         with patch.dict(os.environ, {}, clear=False):
             for key in local_folder.LOCAL_FOLDER_CONFIG_ENV:
                 os.environ.pop(key, None)
