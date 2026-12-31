@@ -12,7 +12,7 @@ require.extensions['.tsx'] = (module, filename) => {
 require.extensions['.ts'] = require.extensions['.tsx'];
 const {
   selectBatchFiles, formatSkippedSummary, mergeBatchItems, mergeSkipped,
-  runBatchQueue, buildBatchMixPayload, extensionOf,
+  runBatchQueue, buildBatchMixPayload, bindBatchRequest, extensionOf,
 } = require('./src/components/Upload/batch');
 
 const file = (name, size, lastModified, webkitRelativePath) => ({ name, size, lastModified, webkitRelativePath });
@@ -98,6 +98,14 @@ const makeItem = (id, key, state = 'pending') => ({
 const baseItems = [
   makeItem('a', 'ka'), makeItem('b', 'kb'), makeItem('c', 'kc', 'success'), makeItem('d', 'kd', 'error'),
 ];
+const retrySettings = { separator: 'deformer', separator_args: { checkpoint: 's', mode: 4 } };
+const bound = bindBatchRequest(baseItems[1], 'dynamic', retrySettings);
+retrySettings.separator_args.mode = 12;
+assert.deepStrictEqual(bound.request, {
+  kind: 'dynamic', config: { separator: 'deformer', separator_args: { checkpoint: 's', mode: 4 } },
+});
+const rebound = bindBatchRequest({ ...bound, state: 'error' }, 'static', { parts: ['vocals'] });
+assert.deepStrictEqual(rebound.request, bound.request);
 const attempts = [];
 const states = {};
 baseItems.forEach(item => { states[item.id] = { ...item }; });
@@ -139,6 +147,14 @@ const submit = async item => {
   assert.match(markup, /batch-dropzone/);
   assert.match(markup, /Static mix/);
   assert.match(markup, /Dynamic mix/);
+  const retrying = new BatchUpload({
+    refresh() {}, onClose() {}, onModeChange() {}, onBusyChange() {},
+  });
+  retrying.state = {
+    ...retrying.state,
+    items: [{ ...makeItem('retry', 'retry-key', 'error'), request: bound.request }],
+  };
+  assert.match(renderToStaticMarkup(retrying.render()), /Retried files reuse their original settings/);
   console.log('Batch selection, ordering, shared controls, idempotent retry and upload markup checks passed');
 })().catch(error => {
   console.error(error);

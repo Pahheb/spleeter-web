@@ -10,6 +10,7 @@ import {
   BatchItem,
   BatchKind,
   BatchResult,
+  bindBatchRequest,
   buildBatchMixPayload,
   formatSkippedSummary,
   mergeBatchItems,
@@ -155,11 +156,14 @@ class BatchUpload extends React.Component<Props, State> {
     }));
   };
 
-  submitItem = async (item: BatchItem, kind: BatchKind, config: Record<string, any>): Promise<BatchResult> => {
+  submitItem = async (item: BatchItem): Promise<BatchResult> => {
+    if (!item.request) {
+      throw new Error('Batch request settings were not captured.');
+    }
     const data = new FormData();
     data.append('idempotency_key', item.key);
-    data.append('kind', kind);
-    data.append('config', JSON.stringify(config));
+    data.append('kind', item.request.kind);
+    data.append('config', JSON.stringify(item.request.config));
     data.append('file', item.file, item.name);
     const response = await axios.post<BatchResult>('/api/batch/items/', data);
     return response.data;
@@ -171,12 +175,15 @@ class BatchUpload extends React.Component<Props, State> {
       return;
     }
     const { kind, config } = buildBatchMixPayload(this.state);
-    this.setState({ isSubmitting: true, errors: [] });
+    const requestItems = this.state.items.map(item =>
+      item.state === 'success' ? item : bindBatchRequest(item, kind, config)
+    );
+    this.setState({ isSubmitting: true, errors: [], items: requestItems });
     this.props.onBusyChange(true);
     try {
       const finalItems = await runBatchQueue<BatchItem>(
-        this.state.items,
-        item => this.submitItem(item, kind, config),
+        requestItems,
+        item => this.submitItem(item),
         (id, patch) => {
           if (!this.mounted) {
             return;
@@ -296,6 +303,11 @@ class BatchUpload extends React.Component<Props, State> {
                 <div key={index}>{value}</div>
               ))}
             </Alert>
+          )}
+          {items.some(item => item.state === 'error' && item.request) && (
+            <small className="d-block mb-2">
+              Retried files reuse their original settings. Remove and re-add a file to submit it with different settings.
+            </small>
           )}
           <div className="batch-dropzone" onDrop={this.onDrop} onDragOver={this.onDragOver}>
             <p className="mb-2">Drag and drop audio files here, or choose files or a folder.</p>

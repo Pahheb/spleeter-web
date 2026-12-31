@@ -157,3 +157,11 @@ Validation:
   stage” and explicitly says the overall ETA is still calculating. Added
   loading-without-plan, partial-refinement and 100%-encoding regression tests.
   `api.test_timing` (9 tests) and the queue frontend test pass.
+- [x] High — stem startup/CORS: stems remain muted until every play promise
+  settles and the group is aligned; media uses anonymous CORS before assigning
+  its source; seeking exactly to the end now stops cleanly. The delayed-start,
+  CORS-mode, end-seek, buffering and 12-stem alignment frontend tests pass.
+- [x] Medium — batch idempotency/rollback: keys bind to upload digest, mix kind
+  and canonical settings; concurrent same-key requests serialize, retries keep
+  the original settings, and storage cleanup owns the file before source INSERT.
+  Backend batch tests (8) and frontend batch retry tests pass.

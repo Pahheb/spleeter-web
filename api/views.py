@@ -1,8 +1,10 @@
 from sys import platform
 from . import fission as sf
+import hashlib
 import json
 import os
 import uuid
+from contextlib import contextmanager
 from django.db import transaction
 from django.utils import timezone
 
@@ -411,6 +413,31 @@ def _cleanup_source_file(source_file):
         pass
 
 
+def _batch_request_fingerprint(upload, kind, config):
+    digest = hashlib.sha256()
+    upload.seek(0)
+    for chunk in upload.chunks():
+        digest.update(chunk)
+    upload.seek(0)
+    normalized = json.dumps(config, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    identity = json.dumps(
+        {'file_sha256': digest.hexdigest(), 'kind': kind, 'config': normalized},
+        sort_keys=True, separators=(',', ':'),
+    )
+    return hashlib.sha256(identity.encode('utf-8')).hexdigest()
+
+
+@contextmanager
+def _batch_idempotency_lock(key):
+    from filelock import FileLock
+
+    folder = rq.root() / 'locks'
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    name = hashlib.sha256(key.encode('utf-8')).hexdigest()
+    with FileLock(folder / f'batch-{name}.lock'):
+        yield
+
+
 class BatchSubmissionView(APIView):
     """Create one source, mix and render job for a batch item with idempotency."""
     def post(self, request):
@@ -418,81 +445,93 @@ class BatchSubmissionView(APIView):
         if not key or len(key) > 128:
             return JsonResponse({'status': 'error', 'errors': ['A valid idempotency key is required.']},
                                 status=400)
+        upload = request.FILES.get('file')
+        if not upload:
+            return JsonResponse({'status': 'error', 'errors': ['No audio file was uploaded.']}, status=400)
+        kind = request.data.get('kind')
+        if kind not in ('static', 'dynamic'):
+            return JsonResponse({'status': 'error', 'errors': ['Choose a static or dynamic mix.']}, status=400)
+        raw_config = request.data.get('config')
+        if isinstance(raw_config, str):
+            try:
+                config = json.loads(raw_config)
+            except (TypeError, ValueError):
+                return JsonResponse({'status': 'error', 'errors': ['Batch settings are invalid.']}, status=400)
+        elif isinstance(raw_config, dict):
+            config = dict(raw_config)
+        else:
+            return JsonResponse({'status': 'error', 'errors': ['Batch settings are required.']}, status=400)
+        if not isinstance(config, dict):
+            return JsonResponse({'status': 'error', 'errors': ['Batch settings are invalid.']}, status=400)
+        config = dict(config)
+        config.pop('source_track', None)
+        if config.get('separator') == sf.DEREVERB:
+            args = config.get('separator_args')
+            if not isinstance(args, dict) or args.get('input') != 'isolated':
+                return JsonResponse(
+                    {'status': 'error', 'errors': ['Batch dereverb requires uploaded isolated vocal recordings.']},
+                    status=400)
+        try:
+            fingerprint = _batch_request_fingerprint(upload, kind, config)
+        except (OSError, ValueError, TypeError):
+            return JsonResponse({'status': 'error', 'errors': ['Could not read the uploaded file.']}, status=400)
         saved_file = None
         try:
-            with rq.locked() as queue:
-                existing = BatchSubmission.objects.filter(pk=key).first()
-                if existing:
-                    response = dict(existing.response)
-                    response['replayed'] = True
-                    return JsonResponse(response, status=200)
-                if not queue.profile:
-                    raise _BatchError(['Waiting for initial worker configuration. Please retry shortly.'], 503)
-                upload = request.FILES.get('file')
-                if not upload:
-                    raise _BatchError(['No audio file was uploaded.'])
-                kind = request.data.get('kind')
-                if kind not in ('static', 'dynamic'):
-                    raise _BatchError(['Choose a static or dynamic mix.'])
-                raw_config = request.data.get('config')
-                if isinstance(raw_config, str):
+            with _batch_idempotency_lock(key):
+                with rq.locked() as queue:
+                    existing = BatchSubmission.objects.filter(pk=key).first()
+                    if existing:
+                        if existing.fingerprint != fingerprint:
+                            raise _BatchError(
+                                ['This idempotency key was already used for a different request.'], 409)
+                        response = dict(existing.response)
+                        response['replayed'] = True
+                        return JsonResponse(response, status=200)
+                    if not queue.profile:
+                        raise _BatchError(['Waiting for initial worker configuration. Please retry shortly.'], 503)
+                    source_serializer = SourceFileSerializer(data={'file': upload})
+                    if not source_serializer.is_valid():
+                        raise _BatchError(_flatten_errors(source_serializer.errors))
+                    saved_file = SourceFile(**source_serializer.validated_data)
+                    source_upload = saved_file.file
+                    saved_file.file.save(source_upload.name, source_upload, save=False)
+                    saved_file.save(force_insert=True)
+
+                    artist, title = saved_file.metadata()
+                    artist = (artist or '').strip()[:200] or 'Unknown artist'
+                    fallback = os.path.splitext(os.path.basename(upload.name))[0][:200]
+                    title = (title or '').strip()[:200] or fallback or 'Untitled'
+                    track_serializer = FullSourceTrackSerializer(data={
+                        'source_file': str(saved_file.id), 'artist': artist, 'title': title})
+                    if not track_serializer.is_valid():
+                        raise _BatchError(_flatten_errors(track_serializer.errors))
+                    track = track_serializer.save()
+
+                    mix_data = dict(config, source_track=str(track.id))
+                    serializer_class = FullStaticMixSerializer if kind == 'static' else FullDynamicMixSerializer
+                    mix_serializer = serializer_class(data=mix_data)
+                    if not mix_serializer.is_valid():
+                        raise _BatchError(_flatten_errors(mix_serializer.errors))
+                    data = mix_serializer.validated_data
                     try:
-                        config = json.loads(raw_config)
-                    except (TypeError, ValueError):
-                        raise _BatchError(['Batch settings are invalid.'])
-                elif isinstance(raw_config, dict):
-                    config = dict(raw_config)
-                else:
-                    raise _BatchError(['Batch settings are required.'])
-                if not isinstance(config, dict):
-                    raise _BatchError(['Batch settings are invalid.'])
-                config = dict(config)
-                config.pop('source_track', None)
-                if config.get('separator') == sf.DEREVERB:
-                    args = config.get('separator_args')
-                    if not isinstance(args, dict) or args.get('input') != 'isolated':
-                        raise _BatchError(['Batch dereverb requires uploaded isolated vocal recordings.'])
-
-                source_serializer = SourceFileSerializer(data={'file': upload})
-                if not source_serializer.is_valid():
-                    raise _BatchError(_flatten_errors(source_serializer.errors))
-                saved_file = source_serializer.save()
-
-                artist, title = saved_file.metadata()
-                artist = (artist or '').strip()[:200] or 'Unknown artist'
-                fallback = os.path.splitext(os.path.basename(upload.name))[0][:200]
-                title = (title or '').strip()[:200] or fallback or 'Untitled'
-                track_serializer = FullSourceTrackSerializer(data={
-                    'source_file': str(saved_file.id), 'artist': artist, 'title': title})
-                if not track_serializer.is_valid():
-                    raise _BatchError(_flatten_errors(track_serializer.errors))
-                track = track_serializer.save()
-
-                mix_data = dict(config, source_track=str(track.id))
-                serializer_class = FullStaticMixSerializer if kind == 'static' else FullDynamicMixSerializer
-                mix_serializer = serializer_class(data=mix_data)
-                if not mix_serializer.is_valid():
-                    raise _BatchError(_flatten_errors(mix_serializer.errors))
-                data = mix_serializer.validated_data
-                try:
-                    digest = rq.fingerprint(sf.source_file(track, data['separator'], data['separator_args']))
-                except (OSError, ValueError) as exc:
-                    message = str(exc) or 'Source audio is unavailable.'
-                    raise _BatchError([message], 409)
-                mix = mix_serializer.save(celery_id=uuid.uuid4())
-                job = rq.enqueue(mix, queue, digest)
-                payload = {
-                    'source_file': str(track.source_file_id),
-                    'source_track': str(track.id),
-                    'mix_type': kind,
-                    'mix': str(mix.id),
-                    'render': str(job.id),
-                    'status': mix.get_status_display(),
-                    'artist': track.artist,
-                    'title': track.title,
-                    'replayed': False,
-                }
-                BatchSubmission.objects.create(key=key, kind=kind, response=payload)
+                        digest = rq.fingerprint(sf.source_file(track, data['separator'], data['separator_args']))
+                    except (OSError, ValueError) as exc:
+                        message = str(exc) or 'Source audio is unavailable.'
+                        raise _BatchError([message], 409)
+                    mix = mix_serializer.save(celery_id=uuid.uuid4())
+                    job = rq.enqueue(mix, queue, digest)
+                    payload = {
+                        'source_file': str(track.source_file_id),
+                        'source_track': str(track.id),
+                        'mix_type': kind,
+                        'mix': str(mix.id),
+                        'render': str(job.id),
+                        'status': mix.get_status_display(),
+                        'artist': track.artist,
+                        'title': track.title,
+                        'replayed': False,
+                    }
+                    BatchSubmission.objects.create(key=key, kind=kind, fingerprint=fingerprint, response=payload)
             return JsonResponse(payload, status=201)
         except _BatchError as exc:
             _cleanup_source_file(saved_file)

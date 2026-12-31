@@ -89,6 +89,19 @@ no inference plan, uncommitted refinement and 100%-encoding-with-unmeasured
 publication are covered by regression tests; `api.test_timing` (9 tests) and
 the queue frontend test pass.
 
+Stem playback now stays muted until all play promises settle and the group is
+aligned, sets anonymous CORS before media source assignment for COEP pages, and
+stops on an exact seek-to-end. The deterministic playback suite covers delayed
+startup, cross-origin mode configuration, end seek, forced buffering, and
+12-stem impulse alignment.
+
+Batch idempotency now rejects key reuse with different audio/settings, serializes
+concurrent identical submissions, preserves request settings across ambiguous
+retries, and removes a stored upload when the source INSERT fails. Backend batch
+tests (8) and frontend batch retry tests pass. Migration `0021` adds the request
+fingerprint; older records receive an empty fingerprint and mismatched replays
+are rejected rather than being accepted without verifiable request identity.
+
 ## Validation environment
 
 - Backend image: `spleeter-local/backend:quality-v2` with the worktree mounted

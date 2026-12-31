@@ -9,8 +9,10 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.db.utils import IntegrityError
+from django.test import TransactionTestCase, override_settings
 from rest_framework.test import APIClient
+from concurrent.futures import ThreadPoolExecutor
 
 from . import render_queue as rq
 from . import fission as sf
@@ -29,7 +31,7 @@ def wav_bytes(seconds=0.05):
 
 
 @override_settings(DEFORMER_ENABLED=True, STEM_FISSION_ENABLED=True)
-class BatchSubmissionTests(TestCase):
+class BatchSubmissionTests(TransactionTestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -47,7 +49,7 @@ class BatchSubmissionTests(TestCase):
         self.client = APIClient()
 
     def post(self, key=None, filename='song.wav', kind='dynamic', config=None, data=None,
-             content_type='audio/wav'):
+             content_type='audio/wav', client=None):
         payload = {
             'idempotency_key': key or str(uuid.uuid4()),
             'kind': kind,
@@ -59,7 +61,7 @@ class BatchSubmissionTests(TestCase):
             'file': SimpleUploadedFile(filename, data if data is not None else wav_bytes(),
                                        content_type=content_type),
         }
-        return self.client.post('/api/batch/items/', payload, format='multipart')
+        return (client or self.client).post('/api/batch/items/', payload, format='multipart')
 
     def upload_files(self):
         root = self.root / 'uploads'
@@ -98,6 +100,53 @@ class BatchSubmissionTests(TestCase):
         self.assertEqual(SourceFile.objects.count(), 1)
         self.assertEqual(RenderJob.objects.count(), 1)
         self.assertEqual(self.upload_files(), files)
+
+    def test_idempotency_key_conflicts_when_file_kind_or_settings_change(self):
+        key = str(uuid.uuid4())
+        config = {
+            'separator': 'deformer',
+            'separator_args': {'checkpoint': 's', 'mode': 4},
+            'bitrate': 0,
+        }
+        first = self.post(key=key, config=config)
+        self.assertEqual(first.status_code, 201, first.content)
+
+        reordered_config = dict(reversed(list(config.items())))
+        equivalent = self.post(key=key, config=reordered_config)
+        self.assertEqual(equivalent.status_code, 200, equivalent.content)
+        self.assertTrue(equivalent.json()['replayed'])
+
+        changed_file = self.post(key=key, config=config, data=wav_bytes(seconds=0.06))
+        changed_kind = self.post(key=key, config=config, kind='static')
+        changed_settings = self.post(key=key, config={**config, 'bitrate': 1})
+        for response in (changed_file, changed_kind, changed_settings):
+            self.assertEqual(response.status_code, 409, response.content)
+            self.assertIn('different request', response.json()['errors'][0])
+        self.assertEqual(BatchSubmission.objects.count(), 1)
+        self.assertEqual(SourceFile.objects.count(), 1)
+        self.assertEqual(RenderJob.objects.count(), 1)
+        self.assertEqual(len(self.upload_files()), 1)
+
+    def test_concurrent_identical_submissions_create_one_result(self):
+        key = str(uuid.uuid4())
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(executor.map(
+                lambda _: self.post(key=key, client=APIClient()), range(2)))
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 201])
+        self.assertEqual(BatchSubmission.objects.count(), 1)
+        self.assertEqual(SourceFile.objects.count(), 1)
+        self.assertEqual(SourceTrack.objects.count(), 1)
+        self.assertEqual(DynamicMix.objects.count(), 1)
+        self.assertEqual(RenderJob.objects.count(), 1)
+        self.assertEqual(len(self.upload_files()), 1)
+
+    def test_source_insert_failure_after_storage_removes_unrecorded_file(self):
+        with patch('api.views.SourceFile.save', side_effect=IntegrityError('injected source insert failure')):
+            response = self.post(key=str(uuid.uuid4()))
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(SourceFile.objects.count(), 0)
+        self.assertEqual(SourceTrack.objects.count(), 0)
+        self.assertEqual(self.upload_files(), [])
 
     def test_shared_static_config_for_multiple_files(self):
         config = {

@@ -16,6 +16,11 @@ export interface BatchResult {
   replayed?: boolean;
 }
 
+export interface BatchRequestIdentity {
+  kind: BatchKind;
+  config: Record<string, any>;
+}
+
 export interface SkippedSummary {
   total: number;
   counts: Record<string, number>;
@@ -46,6 +51,7 @@ export interface BatchItem {
   lastModified: number;
   order: number;
   state: 'pending' | 'submitting' | 'success' | 'error';
+  request?: BatchRequestIdentity;
   result?: BatchResult;
   error?: string;
 }
@@ -189,6 +195,20 @@ export function mergeBatchItems(
   });
   merged.sort(compareBatchFiles);
   return merged;
+}
+
+export function bindBatchRequest(
+  item: BatchItem,
+  kind: BatchKind,
+  config: Record<string, any>
+): BatchItem {
+  if (item.request) {
+    return item;
+  }
+  return {
+    ...item,
+    request: { kind, config: JSON.parse(JSON.stringify(config)) },
+  };
 }
 
 export function batchErrorMessage(error: any): string {
